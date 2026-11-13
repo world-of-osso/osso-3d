@@ -27,6 +27,13 @@ const MAX_DEPTH: usize = 64;
 /// on a surface is not a hit above itself).
 const END_EPSILON: f32 = 1e-5;
 
+/// Height and geometric normal of one upward render-surface hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceHit {
+    pub height: f32,
+    pub normal: Vec3,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Node {
     min: Vec3,
@@ -127,9 +134,14 @@ impl RenderSurface {
         self.nodes.first().map(|root| (root.min, root.max))
     }
 
-    /// Height of the highest upward face on the vertical line through `(x, z)` inside
-    /// `[floor, ceiling]`. `None` when no upward face crosses that column.
-    pub fn highest_upward_below(&self, x: f32, z: f32, ceiling: f32, floor: f32) -> Option<f32> {
+    /// Highest upward face and its geometric normal on the vertical line through `(x, z)`.
+    pub fn highest_upward_surface(
+        &self,
+        x: f32,
+        z: f32,
+        ceiling: f32,
+        floor: f32,
+    ) -> Option<SurfaceHit> {
         if self.nodes.is_empty() || ceiling < floor {
             return None;
         }
@@ -147,7 +159,7 @@ impl RenderSurface {
         if !column.hits(root.min, root.max) {
             return None;
         }
-        let mut found: Option<f32> = None;
+        let mut found: Option<SurfaceHit> = None;
         // A node's children are pushed only after it passes, so the stack never holds more
         // than one pending sibling per level plus the two children of the deepest node.
         let mut stack = [0usize; MAX_DEPTH + 2];
@@ -176,12 +188,24 @@ impl RenderSurface {
                 if let Some(t) = segment_triangle(top, dir, corners) {
                     let height = top.y + dir.y * t;
                     if (bottom..=ceiling).contains(&height) {
-                        found = Some(found.map_or(height, |high| high.max(height)));
+                        let normal = (corners[1] - corners[0])
+                            .cross(corners[2] - corners[0])
+                            .normalize_or_zero();
+                        let hit = SurfaceHit { height, normal };
+                        found = Some(found.map_or(hit, |high| {
+                            if hit.height > high.height { hit } else { high }
+                        }));
                     }
                 }
             }
         }
         found
+    }
+
+    /// Height of the highest upward face on the vertical line through `(x, z)`.
+    pub fn highest_upward_below(&self, x: f32, z: f32, ceiling: f32, floor: f32) -> Option<f32> {
+        self.highest_upward_surface(x, z, ceiling, floor)
+            .map(|hit| hit.height)
     }
 }
 
@@ -475,6 +499,22 @@ mod tests {
         assert_eq!(surface.highest_upward_below(0.5, -0.5, 1.6, 0.0), Some(0.9));
         assert_eq!(surface.highest_upward_below(0.5, -0.5, 0.7, 0.0), Some(0.4));
         assert_eq!(surface.highest_upward_below(5.0, 0.0, 1.6, 0.0), None);
+    }
+
+    #[test]
+    fn returns_the_geometric_normal_of_a_sloped_surface() {
+        let vertices = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        ];
+        let surface = RenderSurface::build(vertices, vec![[0, 1, 2]]).expect("ramp");
+        let hit = surface
+            .highest_upward_surface(0.25, 0.25, 1.0, -1.0)
+            .expect("ramp hit");
+        let expected_normal = Vec3::new(-1.0, 1.0, 0.0).normalize();
+        assert!((hit.height - 0.25).abs() < 1e-5);
+        assert!((hit.normal - expected_normal).length() < 1e-5);
     }
 
     #[test]

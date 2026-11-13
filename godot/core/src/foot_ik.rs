@@ -18,8 +18,8 @@ pub const FOOT_ATTACHMENTS: [u32; 2] = [47, 48];
 pub const MIN_LEG_BONE: f32 = 0.05;
 /// Pivots must descend by at least this much per joint, so a mis-detected chain is rejected.
 pub const MIN_DESCENT: f32 = 0.02;
-/// The most a solved knee may bend past the animation's own knee angle (30 degrees).
-pub const MAX_KNEE_EXTRA_BEND: f32 = std::f32::consts::PI / 6.0;
+/// The most a solved knee may bend past the animation's own knee angle (45 degrees).
+pub const MAX_KNEE_EXTRA_BEND: f32 = std::f32::consts::PI / 4.0;
 /// Maximum vertical offset of the visible skeleton, in yards.
 pub const MAX_ROOT_OFFSET: f32 = 0.5;
 
@@ -254,19 +254,16 @@ fn rotation_between(from: Vec3, to: Vec3) -> Quat {
 
 /// The shared vertical offset for the visible skeleton.
 ///
-/// `deltas` holds each planted foot's target minus authored height in yards. Averaging
-/// balances different tread heights between the legs; the offset is capped and does not
-/// change movement, collision or the server position.
+/// `deltas` holds each planted foot's target minus authored height in yards. The largest
+/// drop sets the shared root so the lower tread is reachable; each leg solves its own target.
 pub fn root_offset(deltas: [Option<f32>; 2], maximum: f32) -> f32 {
-    let (sum, count) = deltas
+    deltas
         .iter()
         .flatten()
         .copied()
-        .fold((0.0, 0), |(sum, count), delta| (sum + delta, count + 1));
-    if count == 0 {
-        return 0.0;
-    }
-    (sum / count as f32).clamp(-maximum, maximum)
+        .min_by(f32::total_cmp)
+        .unwrap_or_default()
+        .clamp(-maximum, maximum)
 }
 
 /// How far a foot may drift, in yards, and still reuse the ground under it.
@@ -439,9 +436,13 @@ mod tests {
     }
 
     #[test]
-    fn a_lifted_swing_foot_does_not_pull_the_body_down() {
+    fn the_lowest_planted_foot_sets_the_shared_root_offset() {
         assert_eq!(root_offset([Some(0.4), None], MAX_ROOT_OFFSET), 0.4);
-        assert_eq!(root_offset([Some(0.4), Some(0.1)], MAX_ROOT_OFFSET), 0.25);
+        assert_eq!(root_offset([Some(0.4), Some(0.1)], MAX_ROOT_OFFSET), 0.1);
+        assert_eq!(
+            root_offset([Some(-0.12), Some(-0.4)], MAX_ROOT_OFFSET),
+            -0.4
+        );
         assert_eq!(root_offset([None, None], MAX_ROOT_OFFSET), 0.0);
     }
 
