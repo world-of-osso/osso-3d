@@ -18,8 +18,8 @@ pub const FOOT_ATTACHMENTS: [u32; 2] = [47, 48];
 pub const MIN_LEG_BONE: f32 = 0.05;
 /// Pivots must descend by at least this much per joint, so a mis-detected chain is rejected.
 pub const MIN_DESCENT: f32 = 0.02;
-/// The most a solved knee may bend past the animation's own knee angle (45 degrees).
-pub const MAX_KNEE_EXTRA_BEND: f32 = std::f32::consts::PI / 4.0;
+/// The most a solved knee may bend past the animation's own knee angle (50 degrees).
+pub const MAX_KNEE_EXTRA_BEND: f32 = std::f32::consts::PI * 5.0 / 18.0;
 /// Maximum vertical offset of the visible skeleton, in yards.
 pub const MAX_ROOT_OFFSET: f32 = 0.5;
 
