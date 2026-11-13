@@ -20,8 +20,8 @@ pub const MIN_LEG_BONE: f32 = 0.05;
 pub const MIN_DESCENT: f32 = 0.02;
 /// The most a solved knee may bend past the animation's own knee angle (30 degrees).
 pub const MAX_KNEE_EXTRA_BEND: f32 = std::f32::consts::PI / 6.0;
-/// Maximum visible pelvis offset in yards. A larger correction bends the whole body too far.
-pub const MAX_PELVIS_OFFSET: f32 = 0.5;
+/// Maximum vertical offset of the visible skeleton, in yards.
+pub const MAX_ROOT_OFFSET: f32 = 0.5;
 
 /// One leg's bone indices in the model skeleton.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -252,23 +252,21 @@ fn rotation_between(from: Vec3, to: Vec3) -> Quat {
     Quat::from_rotation_arc(from, to)
 }
 
-/// The vertical offset the whole visible model takes for this frame's foot targets.
+/// The shared vertical offset for the visible skeleton.
 ///
-/// `deltas` holds target minus authored foot height for each leg in yards; a leg the
-/// animation lifted has no entry and cannot pull the body down. Both planted feet on one
-/// tread share their delta, so the body rises by it instead of the knees bending. The
-/// offset is capped by `maximum` and moves only the visible skeleton: collision, movement
-/// and the server position never change.
+/// `deltas` holds each planted foot's target minus authored height in yards. Averaging
+/// balances different tread heights between the legs; the offset is capped and does not
+/// change movement, collision or the server position.
 pub fn root_offset(deltas: [Option<f32>; 2], maximum: f32) -> f32 {
-    let lowest = deltas
+    let (sum, count) = deltas
         .iter()
         .flatten()
         .copied()
-        .fold(f32::INFINITY, f32::min);
-    if !lowest.is_finite() {
+        .fold((0.0, 0), |(sum, count), delta| (sum + delta, count + 1));
+    if count == 0 {
         return 0.0;
     }
-    lowest.clamp(-maximum, maximum)
+    (sum / count as f32).clamp(-maximum, maximum)
 }
 
 /// How far a foot may drift, in yards, and still reuse the ground under it.
@@ -418,7 +416,7 @@ mod tests {
     #[test]
     fn both_feet_on_one_tread_raise_the_body_with_the_leg_pose_unchanged() {
         let leg = joints();
-        let offset = root_offset([Some(0.4), Some(0.4)], MAX_PELVIS_OFFSET);
+        let offset = root_offset([Some(0.4), Some(0.4)], MAX_ROOT_OFFSET);
         assert!((offset - 0.4).abs() < 1e-5, "offset {offset}");
         let lifted = LegJoints {
             upper: leg.upper + Vec3::Y * offset,
@@ -442,20 +440,20 @@ mod tests {
 
     #[test]
     fn a_lifted_swing_foot_does_not_pull_the_body_down() {
-        assert_eq!(root_offset([Some(0.4), None], MAX_PELVIS_OFFSET), 0.4);
-        assert_eq!(root_offset([Some(0.4), Some(0.1)], MAX_PELVIS_OFFSET), 0.1);
-        assert_eq!(root_offset([None, None], MAX_PELVIS_OFFSET), 0.0);
+        assert_eq!(root_offset([Some(0.4), None], MAX_ROOT_OFFSET), 0.4);
+        assert_eq!(root_offset([Some(0.4), Some(0.1)], MAX_ROOT_OFFSET), 0.25);
+        assert_eq!(root_offset([None, None], MAX_ROOT_OFFSET), 0.0);
     }
 
     #[test]
     fn the_visual_root_offset_is_clamped_to_half_a_yard() {
         assert_eq!(
-            root_offset([Some(4.0), Some(3.0)], MAX_PELVIS_OFFSET),
-            MAX_PELVIS_OFFSET
+            root_offset([Some(4.0), Some(3.0)], MAX_ROOT_OFFSET),
+            MAX_ROOT_OFFSET
         );
         assert_eq!(
-            root_offset([Some(-4.0), Some(-3.0)], MAX_PELVIS_OFFSET),
-            -MAX_PELVIS_OFFSET
+            root_offset([Some(-4.0), Some(-3.0)], MAX_ROOT_OFFSET),
+            -MAX_ROOT_OFFSET
         );
     }
 
