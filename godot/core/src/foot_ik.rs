@@ -34,6 +34,8 @@ pub struct LegChain {
     pub end: usize,
     /// Most distal skin-weighted bone below the knee; `None` when the mesh has no separate foot bone.
     pub sole_bone: Option<usize>,
+    /// Height from the lowest skinned sole vertex to the foot attachment pivot.
+    pub sole_height: Option<f32>,
     /// Bind-pose height of the foot pivot above the model origin, in model units.
     pub end_height: f32,
 }
@@ -110,6 +112,7 @@ pub fn detect_legs(
             lower,
             end,
             sole_bone: None,
+            sole_height: None,
             end_height: end_y,
         })
     };
@@ -346,10 +349,12 @@ mod tests {
         assert_eq!(rig.legs[0].lower, 5);
         assert_eq!(rig.legs[0].end, 9);
         assert_eq!(rig.legs[0].sole_bone, None);
+        assert_eq!(rig.legs[0].sole_height, None);
         assert_eq!(rig.legs[1].upper, 4);
         assert_eq!(rig.legs[1].lower, 6);
         assert_eq!(rig.legs[1].end, 10);
         assert_eq!(rig.legs[1].sole_bone, None);
+        assert_eq!(rig.legs[1].sole_height, None);
         assert!((rig.legs[0].end_height - 0.09).abs() < 1e-5);
     }
 
