@@ -102,7 +102,7 @@ pub fn cubemap_direction(face: u32, x: u32, y: u32) -> [f32; 3] {
 pub fn build_sky_cubemap(stops: &[[f32; 3]; SKY_DOME_POINT_COUNT]) -> Vec<u8> {
     let face_pixels = (ENV_MAP_SIZE * ENV_MAP_SIZE) as usize;
     let mut data = vec![0u8; face_pixels * 6 * 8];
-    for (pixel, &band) in data.chunks_exact_mut(8).zip(cubemap_bands()) {
+    for (pixel, &band) in data.as_chunks_mut::<8>().0.iter_mut().zip(cubemap_bands()) {
         write_rgba16f(pixel, sky_gradient_color(stops, band));
     }
     data

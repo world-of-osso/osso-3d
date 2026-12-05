@@ -172,8 +172,7 @@ impl GroundDrape {
         let mut steep_floor_vertices = 0;
         let mut max_edge_span = 0.0f32;
         let mut min_normal_y = f32::INFINITY;
-        for triangle in triangles.indices.chunks_exact(3) {
-            let triangle: [u32; 3] = [triangle[0], triangle[1], triangle[2]];
+        for &triangle in triangles.indices.as_chunks::<3>().0 {
             let span = height_span(&triangle, &heights);
             if span > MAX_DRAPED_EDGE_SPAN {
                 discarded += 1;
@@ -260,7 +259,7 @@ fn analyze(mesh: &BatchMesh<'_>, placement: Affine3A) -> Option<Analysis> {
     let mut max = Vec3::splat(f32::NEG_INFINITY);
     let mut total_area = 0.0;
     let mut horizontal_area = 0.0;
-    for triangle in mesh.indices.chunks_exact(3) {
+    for triangle in mesh.indices.as_chunks::<3>().0 {
         let corners = [
             world_point(mesh, placement, triangle[0])?,
             world_point(mesh, placement, triangle[1])?,
@@ -326,7 +325,7 @@ fn subdivide(mesh: &BatchMesh<'_>, placement: Affine3A, edge: f32) -> Option<Tes
         colors: colors.map(|_| Vec::new()),
         indices: Vec::new(),
     };
-    for triangle in mesh.indices.chunks_exact(3) {
+    for triangle in mesh.indices.as_chunks::<3>().0 {
         let corners = [
             world_point(mesh, placement, triangle[0])?,
             world_point(mesh, placement, triangle[1])?,
@@ -507,7 +506,7 @@ mod tests {
             assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]));
         }
         // A 6 yd edge at 0.25 yd spacing keeps the grid close to the requirement.
-        for triangle in draped.indices.chunks_exact(3) {
+        for triangle in draped.indices.as_chunks::<3>().0 {
             let corners = [
                 Vec3::from_array(draped.positions[triangle[0] as usize]),
                 Vec3::from_array(draped.positions[triangle[1] as usize]),
@@ -695,7 +694,7 @@ mod tests {
             )
             .expect("draped");
         assert!(draped.triangle_count() > 100);
-        for triangle in draped.indices.chunks_exact(3) {
+        for triangle in draped.indices.as_chunks::<3>().0 {
             let corners = [
                 Vec3::from_array(draped.positions[triangle[0] as usize]),
                 Vec3::from_array(draped.positions[triangle[1] as usize]),
@@ -732,7 +731,7 @@ mod tests {
             draped.triangle_count() > 0,
             "the flat halves keep their triangles"
         );
-        for triangle in draped.indices.chunks_exact(3) {
+        for triangle in draped.indices.as_chunks::<3>().0 {
             let triangle = [triangle[0], triangle[1], triangle[2]];
             let corners = triangle.map(|index| Vec3::from_array(draped.positions[index as usize]));
             let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
@@ -767,7 +766,7 @@ mod tests {
             draped.triangle_count() > 0,
             "the flat halves keep their triangles"
         );
-        for triangle in draped.indices.chunks_exact(3) {
+        for triangle in draped.indices.as_chunks::<3>().0 {
             let mut heights = [0.0f32; 3];
             for (height, index) in heights.iter_mut().zip(triangle) {
                 *height = draped.positions[*index as usize][1];
