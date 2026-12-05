@@ -252,7 +252,7 @@ struct Analysis {
 }
 
 fn analyze(mesh: &BatchMesh<'_>, placement: Affine3A) -> Option<Analysis> {
-    if mesh.indices.len() < 3 || mesh.indices.len() % 3 != 0 {
+    if mesh.indices.len() < 3 || !mesh.indices.len().is_multiple_of(3) {
         return None;
     }
     let mut min = Vec3::splat(f32::INFINITY);
