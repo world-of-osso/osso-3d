@@ -77,10 +77,7 @@ impl RenderSurface {
             return None;
         }
         let (nodes, order) = build_bvh(&vertices, &kept);
-        let triangles = order
-            .iter()
-            .map(|&index| kept[index as usize])
-            .collect::<Vec<_>>();
+        let triangles = order.iter().map(|&index| kept[index]).collect::<Vec<_>>();
         let upward = triangles
             .iter()
             .map(|triangle| faces_up(triangle.map(|index| vertices[index as usize])))
