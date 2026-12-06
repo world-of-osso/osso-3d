@@ -10,7 +10,7 @@
 
 use glam::{Affine3A, Vec3};
 
-/// Target world edge length of the subdivided grid, in yards.
+/// Target world edge length in yards, specified by the surface-following PLAN item.
 pub const DEFAULT_GRID_EDGE: f32 = 0.25;
 /// Longest edge a batch may have before it is not treated as a ground batch.
 pub const MAX_GROUND_BATCH_EXTENT: f32 = 40.0;
@@ -20,11 +20,6 @@ pub const MAX_GROUND_BATCH_THICKNESS: f32 = 0.75;
 /// model to avoid z-fighting (Death and Decay reaches 1.72 yd), so this is not the rise a
 /// draped vertex may follow.
 pub const MAX_GROUND_HOVER: f32 = 2.0;
-/// Highest a draped vertex may rise above the collision floor directly under it: a carpet
-/// or a stair tread is inside this, a balustrade top, shelf or doorway lintel is not, and
-/// such a vertex stays on its own floor. The Stormwind flight's treads sit up to 0.93 yd
-/// above their collision ramp, so one tread is allowed.
-pub const MAX_SURFACE_RISE: f32 = 1.0;
 /// Longest vertical edge a kept triangle may span. A triangle bridging two surfaces further
 /// apart than this is a shard, not a draped plane, and is dropped.
 pub const MAX_DRAPED_EDGE_SPAN: f32 = 0.6;
@@ -36,14 +31,16 @@ pub const MIN_DRAPED_NORMAL_Y: f32 = std::f32::consts::FRAC_1_SQRT_2;
 pub const MIN_GROUND_AREA_FRACTION: f32 = 0.9;
 /// |normal.y| for a face to count as near-horizontal (up to 25 degrees off level).
 pub const MIN_GROUND_NORMAL_Y: f32 = 0.9;
-/// Bounded lift of draped vertices, in yards, to keep them off the surface they follow.
+/// 0.02 yd of world-space lift separates the decal from its receiver while
+/// keeping it close to the surface (less than a tenth of the default grid edge).
 pub const DRAPE_BIAS: f32 = 0.02;
-/// Hard bound on the generated grid so one effect cannot stall a frame.
-pub const MAX_SUBDIVISION: u32 = 32;
+/// Bound the total generated vertices per batch, without coarsening large quads.
+const MAX_GRID_VERTICES: usize = 64 * 1024;
 
 /// A batch as the model stores it, in model space.
 pub struct BatchMesh<'a> {
     pub positions: &'a [[f32; 3]],
+    pub normals: &'a [[f32; 3]],
     pub uvs: &'a [[f32; 2]],
     /// Second UV set (masks), interpolated like the first when present.
     pub uvs2: Option<&'a [[f32; 2]]>,
@@ -120,8 +117,8 @@ impl GroundDrape {
     ///
     /// `floor_at` gives the collision floor under a world point (the lower bound of the
     /// search) and `surface_at(x, z, ceiling, floor)` the highest visible render surface
-    /// inside that interval. Vertices without a surface keep their authored height, so an
-    /// effect stays put where the client has no render geometry yet.
+    /// inside that interval. The caller supplies the shared movement step height as
+    /// `window`. Columns without a visible hit stay on the collision floor.
     pub fn drape_batch(
         &self,
         mesh: &BatchMesh<'_>,
@@ -282,7 +279,7 @@ fn analyze(mesh: &BatchMesh<'_>, placement: Affine3A) -> Option<Analysis> {
             .normalize_or_zero()
             .y
             .abs();
-        if normal_y >= MIN_GROUND_NORMAL_Y {
+        if normal_y >= MIN_GROUND_NORMAL_Y && has_ground_normals(mesh, placement, triangle) {
             horizontal_area += area;
         }
     }
@@ -291,6 +288,18 @@ fn analyze(mesh: &BatchMesh<'_>, placement: Affine3A) -> Option<Analysis> {
         max,
         total_area,
         horizontal_area,
+    })
+}
+
+/// The authored normals must also face up or down in world space. Absolute Y permits
+/// either winding; transforming by inverse transpose handles nonuniform model scale.
+fn has_ground_normals(mesh: &BatchMesh<'_>, placement: Affine3A, triangle: &[u32; 3]) -> bool {
+    let normal_transform = placement.matrix3.inverse().transpose();
+    triangle.iter().all(|&index| {
+        mesh.normals.get(index as usize).is_some_and(|normal| {
+            let world = normal_transform * glam::Vec3A::from_array(*normal);
+            world.normalize_or_zero().y.abs() >= MIN_GROUND_NORMAL_Y
+        })
     })
 }
 
@@ -356,11 +365,13 @@ fn subdivide(mesh: &BatchMesh<'_>, placement: Affine3A, edge: f32) -> Option<Tes
             .length()
             .max((corners[2] - corners[1]).length())
             .max((corners[0] - corners[2]).length());
-        let steps = (longest / edge).ceil().clamp(1.0, MAX_SUBDIVISION as f32) as u32;
-        emit_grid(&mut tessellated, corners, uv, uv2, color, steps);
-        if tessellated.positions.len() > 64 * 1024 {
+        let steps = (longest / edge).ceil().max(1.0) as u32;
+        let side = u64::from(steps) + 1;
+        let vertices = side.saturating_mul(side + 1) / 2;
+        if vertices > (MAX_GRID_VERTICES - tessellated.positions.len()) as u64 {
             return None;
         }
+        emit_grid(&mut tessellated, corners, uv, uv2, color, steps);
     }
     Some(tessellated)
 }
@@ -404,13 +415,7 @@ fn emit_grid(
         }
     }
     // Vertex at (row, column) lives at the start of its row.
-    let row_start = |row: u32| {
-        let mut start = 0;
-        for previous in 0..row {
-            start += steps - previous + 1;
-        }
-        start
-    };
+    let row_start = |row: u32| row * (2 * steps + 3 - row) / 2;
     // The barycentric grid runs (b, c) with the source corners at (0, 0), (1, 0), (0, 1),
     // so a cell must be emitted as (top, below, top + 1) to keep the source triangle's
     // winding: the opposite order faces away and the drawn surface is culled.
@@ -432,6 +437,7 @@ fn emit_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::ground::PLAYER_STEP_UP_HEIGHT;
 
     fn batch<'a>(
         positions: &'a [[f32; 3]],
@@ -440,6 +446,7 @@ mod tests {
     ) -> BatchMesh<'a> {
         BatchMesh {
             positions,
+            normals: &[[0.0, 1.0, 0.0]; 4],
             uvs,
             uvs2: None,
             colors: None,
@@ -489,7 +496,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                MAX_SURFACE_RISE,
+                PLAYER_STEP_UP_HEIGHT,
                 floor_at,
                 stair_surface,
             )
@@ -497,8 +504,9 @@ mod tests {
         assert_eq!(draped.dropped, draped.positions.len());
         for (vertex, uv) in draped.positions.iter().zip(&draped.uvs) {
             let floor = floor_at(vertex[0], vertex[2]).expect("floor");
-            let expected = stair_surface(vertex[0], vertex[2], floor + MAX_SURFACE_RISE, floor)
-                .expect("tread");
+            let expected =
+                stair_surface(vertex[0], vertex[2], floor + PLAYER_STEP_UP_HEIGHT, floor)
+                    .expect("tread");
             assert!(
                 (vertex[1] - (expected + DRAPE_BIAS)).abs() < 1e-3,
                 "vertex {vertex:?} should sit on tread {expected}"
@@ -526,6 +534,40 @@ mod tests {
     }
 
     #[test]
+    fn large_ground_quads_preserve_the_requested_grid_spacing() {
+        let (mut positions, uvs, indices) = ground_quad();
+        for position in &mut positions {
+            position[0] *= 3.0;
+            position[2] *= 3.0;
+        }
+        let mesh = batch(&positions, &uvs, &indices);
+        let result = GroundDrape::default()
+            .drape_batch(
+                &mesh,
+                Affine3A::IDENTITY,
+                0.0,
+                PLAYER_STEP_UP_HEIGHT,
+                |_, _| Some(0.0),
+                |_, _, _, floor| Some(floor),
+            )
+            .unwrap();
+        for triangle in result.indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|i| Vec3::from_array(result.positions[i as usize]));
+            for edge in [a - b, b - c, c - a] {
+                assert!(edge.length() <= DEFAULT_GRID_EDGE + 0.001, "{edge:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn horizontal_geometry_with_vertical_vertex_normals_is_not_ground() {
+        let (positions, uvs, indices) = ground_quad();
+        let mut mesh = batch(&positions, &uvs, &indices);
+        mesh.normals = &[[1.0, 0.0, 0.0]; 4];
+        assert!(!GroundDrape::default().is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
+    }
+
+    #[test]
     fn a_carpet_edge_adheres_on_both_sides_and_nothing_floats() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
@@ -540,7 +582,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                1.6,
+                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 surface,
             )
@@ -597,7 +639,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                1.6,
+                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 |_, _, _, _| Some(0.0),
             )
@@ -650,7 +692,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                MAX_SURFACE_RISE,
+                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 // A wall top 1.5 yd up is outside the rise window.
                 |_x, _z, _ceiling, _floor| Some(1.5),
@@ -688,7 +730,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                1.6,
+                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 |_, _, _, _| Some(0.0),
             )
@@ -721,7 +763,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                MAX_SURFACE_RISE,
+                PLAYER_STEP_UP_HEIGHT,
                 floor_at,
                 |_x, _z, _ceiling, floor| Some(floor),
             )
@@ -756,7 +798,7 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                MAX_SURFACE_RISE,
+                PLAYER_STEP_UP_HEIGHT,
                 floor_at,
                 |_x, _z, _ceiling, floor| Some(floor),
             )
