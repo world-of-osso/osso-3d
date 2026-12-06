@@ -66,16 +66,17 @@ pub struct GroundDrape {
     min_normal_y: f32,
 }
 
-impl Default for GroundDrape {
-    fn default() -> Self {
+impl GroundDrape {
+    /// Movement policy comes from the host's shared movement implementation.
+    pub fn new(window: f32, min_normal_y: f32) -> Self {
+        assert!(window.is_finite() && window > 0.0);
+        assert!((0.0..=1.0).contains(&min_normal_y));
         Self {
-            window: shared::ground::PLAYER_STEP_UP_HEIGHT,
-            min_normal_y: shared::ground::min_walkable_normal_y(),
+            window,
+            min_normal_y,
         }
     }
-}
 
-impl GroundDrape {
     /// A source batch must be a single horizontal plane, with authored horizontal normals.
     /// The caller selects the lowest such plane in the model; attachment offsets do not
     /// influence this classification. `None` means preserve the authored batch.
@@ -400,6 +401,13 @@ mod tests {
     use super::*;
     use shared::ground::PLAYER_STEP_UP_HEIGHT;
 
+    fn movement_drape() -> GroundDrape {
+        GroundDrape::new(
+            PLAYER_STEP_UP_HEIGHT,
+            shared::ground::min_walkable_normal_y(),
+        )
+    }
+
     fn batch<'a>(
         positions: &'a [[f32; 3]],
         uvs: &'a [[f32; 2]],
@@ -447,7 +455,7 @@ mod tests {
     fn a_flat_ground_quad_follows_the_render_steps_and_keeps_its_uvs() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        let drape = GroundDrape::default();
+        let drape = movement_drape();
         assert!(drape.is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
         // The collision floor under each column is the tread the column stands on, so a
         // vertex only ever rises one tread above its own floor.
@@ -495,7 +503,7 @@ mod tests {
             position[2] *= 3.0;
         }
         let mesh = batch(&positions, &uvs, &indices);
-        let result = GroundDrape::default()
+        let result = movement_drape()
             .drape_batch(
                 &mesh,
                 Affine3A::IDENTITY,
@@ -517,14 +525,14 @@ mod tests {
         let (positions, uvs, indices) = ground_quad();
         let mut mesh = batch(&positions, &uvs, &indices);
         mesh.normals = &[[1.0, 0.0, 0.0]; 4];
-        assert!(!GroundDrape::default().is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
+        assert!(!movement_drape().is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
     }
 
     #[test]
     fn a_carpet_edge_adheres_on_both_sides_and_nothing_floats() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        let drape = GroundDrape::default();
+        let drape = movement_drape();
         // The carpet is the half x > 0, 0.3 yd above the collision floor.
         let surface = |x: f32, _z: f32, ceiling: f32, floor: f32| {
             let height = if x >= 0.0 { 0.3 } else { 0.0 };
@@ -549,7 +557,7 @@ mod tests {
 
     #[test]
     fn vertical_and_thick_batches_are_not_ground_batches() {
-        let drape = GroundDrape::default();
+        let drape = movement_drape();
         let uvs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
         // A vertical quad: a wall effect, not a floor.
         let wall = [
@@ -576,7 +584,7 @@ mod tests {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
         let placement = Affine3A::from_translation(Vec3::new(0.0, 4.0, 0.0));
-        let draped = GroundDrape::default()
+        let draped = movement_drape()
             .drape_batch(
                 &mesh,
                 placement,
@@ -601,7 +609,7 @@ mod tests {
         }
         let mesh = batch(&positions, &uvs, &indices);
         assert_eq!(ground_plane(&mesh, Affine3A::IDENTITY), Some(0.1));
-        assert!(!GroundDrape::default().is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
+        assert!(!movement_drape().is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
     }
 
     #[test]
@@ -625,7 +633,7 @@ mod tests {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
         for receiver in [None, Some(1.5), Some(-0.01)] {
-            let draped = GroundDrape::default()
+            let draped = movement_drape()
                 .drape_batch(
                     &mesh,
                     Affine3A::IDENTITY,
@@ -644,7 +652,7 @@ mod tests {
     fn missing_collision_floor_never_queries_a_receiver() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        let draped = GroundDrape::default()
+        let draped = movement_drape()
             .drape_batch(
                 &mesh,
                 Affine3A::IDENTITY,
@@ -664,7 +672,7 @@ mod tests {
         let mut mesh = batch(&positions, &uvs, &indices);
         mesh.uvs2 = Some(&uvs);
         mesh.colors = Some(&colors);
-        let draped = GroundDrape::default()
+        let draped = movement_drape()
             .drape_batch(
                 &mesh,
                 Affine3A::IDENTITY,
@@ -709,7 +717,7 @@ mod tests {
         let reference = source(&indices[0..3]);
         assert!(reference.y > 0.0, "the source quad winds upward");
         let mesh = batch(&positions, &uvs, &indices);
-        let draped = GroundDrape::default()
+        let draped = movement_drape()
             .drape_batch(
                 &mesh,
                 Affine3A::IDENTITY,
@@ -739,7 +747,7 @@ mod tests {
     fn triangles_steeper_than_walkable_slope_are_dropped() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        let drape = GroundDrape::default();
+        let drape = movement_drape();
         let floor_at = |x: f32, _z: f32| Some(if x > 0.0 { 0.5 } else { 0.0 });
         let draped = drape
             .drape_batch(
@@ -773,7 +781,7 @@ mod tests {
     fn triangles_whose_draped_edge_spans_more_than_the_rise_limit_are_dropped() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        let drape = GroundDrape::default();
+        let drape = movement_drape();
         let floor_at = |x: f32, _z: f32| Some(if x < 0.0 { 0.0 } else { 2.0 });
         let draped = drape
             .drape_batch(
@@ -809,7 +817,7 @@ mod tests {
         let mesh = batch(&positions, &uvs, &indices);
         let placement = Affine3A::from_translation(Vec3::new(10.0, 2.0, 0.0))
             * Affine3A::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        let drape = GroundDrape::default();
+        let drape = movement_drape();
         let draped = drape
             .drape_batch(
                 &mesh,
