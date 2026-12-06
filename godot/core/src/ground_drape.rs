@@ -387,13 +387,17 @@ fn emit_grid(
 ) {
     let base = out.positions.len() as u32;
     let factor = 1.0 / steps as f32;
+    let minimum = corners[0].min(corners[1]).min(corners[2]);
+    let maximum = corners[0].max(corners[1]).max(corners[2]);
     for row in 0..=steps {
         for column in 0..=(steps - row) {
             let b = row as f32 * factor;
             let c = column as f32 * factor;
             let a = 1.0 - b - c;
-            out.positions
-                .push(corners[0] * a + corners[1] * b + corners[2] * c);
+            let point = corners[0] * a + corners[1] * b + corners[2] * c;
+            // Barycentric rounding can put border samples outside the source bounds,
+            // where the surface column query would incorrectly miss the receiver.
+            out.positions.push(point.clamp(minimum, maximum));
             out.uvs.push([
                 uv[0][0] * a + uv[1][0] * b + uv[2][0] * c,
                 uv[0][1] * a + uv[1][1] * b + uv[2][1] * c,
