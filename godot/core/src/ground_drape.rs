@@ -12,25 +12,6 @@ use glam::{Affine3A, Vec3};
 
 /// Target world edge length in yards, specified by the surface-following PLAN item.
 pub const DEFAULT_GRID_EDGE: f32 = 0.25;
-/// Longest edge a batch may have before it is not treated as a ground batch.
-pub const MAX_GROUND_BATCH_EXTENT: f32 = 40.0;
-/// A flat batch's world height span; anything taller is a vertical effect, not a plane.
-pub const MAX_GROUND_BATCH_THICKNESS: f32 = 0.75;
-/// Highest a ground batch may hover above its placement's floor. Kits lift their ground
-/// model to avoid z-fighting (Death and Decay reaches 1.72 yd), so this is not the rise a
-/// draped vertex may follow.
-pub const MAX_GROUND_HOVER: f32 = 2.0;
-/// Longest vertical edge a kept triangle may span. A triangle bridging two surfaces further
-/// apart than this is a shard, not a draped plane, and is dropped.
-pub const MAX_DRAPED_EDGE_SPAN: f32 = 0.6;
-/// Flattest draped triangle a ground effect may draw, as the world up component of its
-/// normal: 45 degrees off level. A triangle tilted past this lies on a riser, a carved face
-/// or a balustrade and is dropped.
-pub const MIN_DRAPED_NORMAL_Y: f32 = std::f32::consts::FRAC_1_SQRT_2;
-/// Fraction of the batch's area that must be near-horizontal.
-pub const MIN_GROUND_AREA_FRACTION: f32 = 0.9;
-/// |normal.y| for a face to count as near-horizontal (up to 25 degrees off level).
-pub const MIN_GROUND_NORMAL_Y: f32 = 0.9;
 /// 0.02 yd of world-space lift separates the decal from its receiver while
 /// keeping it close to the surface (less than a tenth of the default grid edge).
 pub const DRAPE_BIAS: f32 = 0.02;
@@ -56,14 +37,16 @@ pub struct DrapedBatch {
     pub uvs2: Option<Vec<[f32; 2]>>,
     pub colors: Option<Vec<[f32; 4]>>,
     pub indices: Vec<u32>,
-    /// Vertices that found a visible surface inside the step window.
+    /// Subdivided vertices that found an actual receiver.
     pub dropped: usize,
-    /// Triangles removed because a draped edge spans more than the step height.
+    /// Subdivided vertices for which no receiver was found.
+    pub missing_vertices: usize,
+    /// Triangles removed because at least one vertex had no receiver.
+    pub missing_triangles: usize,
+    /// Triangles removed because a draped edge spans more than the shared step height.
     pub discarded: usize,
-    /// Triangles removed because the draped triangle is steeper than 45 degrees.
+    /// Triangles removed because their normal violates the shared walkable-slope rule.
     pub steep_discarded: usize,
-    /// Vertices of the steep triangles that had fallen back to the collision floor.
-    pub steep_floor_vertices: usize,
     /// Largest vertical edge span of a kept triangle, in yards.
     pub max_edge_span: f32,
     /// Smallest world up component among the kept triangles' normals.
@@ -76,236 +59,205 @@ impl DrapedBatch {
     }
 }
 
+/// Movement supplies both limits; the remaining distances are render precision only.
 #[derive(Debug, Clone, Copy)]
 pub struct GroundDrape {
-    pub grid_edge: f32,
-    pub bias: f32,
+    window: f32,
+    min_normal_y: f32,
 }
 
 impl Default for GroundDrape {
     fn default() -> Self {
         Self {
-            grid_edge: DEFAULT_GRID_EDGE,
-            bias: DRAPE_BIAS,
+            window: shared::ground::PLAYER_STEP_UP_HEIGHT,
+            min_normal_y: shared::ground::min_walkable_normal_y(),
         }
     }
 }
 
 impl GroundDrape {
-    /// Whether this batch is a flat, ground-aligned plane: most of its area is horizontal,
-    /// it has negligible world height, and it lies at or near the placement's ground height.
+    /// A source batch must be a single horizontal plane, with authored horizontal normals.
+    /// The caller selects the lowest such plane in the model; attachment offsets do not
+    /// influence this classification. `None` means preserve the authored batch.
     pub fn is_ground_batch(
         &self,
         mesh: &BatchMesh<'_>,
         placement: Affine3A,
-        ground_y: f32,
+        base_plane: f32,
     ) -> bool {
-        let Some(analysis) = analyze(mesh, placement) else {
-            return false;
-        };
-        // Authored ground effects hover above their placement to avoid z-fighting; only a
-        // batch higher than that allowance is a different part of the model.
-        analysis.horizontal_area >= MIN_GROUND_AREA_FRACTION * analysis.total_area
-            && analysis.min.y >= ground_y - MAX_GROUND_BATCH_THICKNESS
-            && analysis.max.y <= ground_y + MAX_GROUND_HOVER
-            && analysis.max.y - analysis.min.y <= MAX_GROUND_BATCH_THICKNESS
-            && analysis.max.x - analysis.min.x <= MAX_GROUND_BATCH_EXTENT
-            && analysis.max.z - analysis.min.z <= MAX_GROUND_BATCH_EXTENT
+        ground_plane(mesh, placement).is_some_and(|plane| plane == base_plane)
     }
 
-    /// Subdivide and conform a flat batch.
-    ///
-    /// `floor_at` gives the collision floor under a world point (the lower bound of the
-    /// search) and `surface_at(x, z, ceiling, floor)` the highest visible render surface
-    /// inside that interval. The caller supplies the shared movement step height as
-    /// `window`. Columns without a visible hit stay on the collision floor.
+    /// Conform the selected source plane to actual visible receivers within the shared
+    /// step-height window. Missing floors/receivers emit no vertices or triangles.
+    /// `None` denotes invalid streams or an exceeded tessellation resource budget.
     pub fn drape_batch(
         &self,
         mesh: &BatchMesh<'_>,
         placement: Affine3A,
-        ground_y: f32,
-        window: f32,
+        base_plane: f32,
         floor_at: impl Fn(f32, f32) -> Option<f32>,
         mut surface_at: impl FnMut(f32, f32, f32, f32) -> Option<f32>,
     ) -> Option<DrapedBatch> {
-        if !self.is_ground_batch(mesh, placement, ground_y) {
+        if !self.is_ground_batch(mesh, placement, base_plane) {
             return None;
         }
+        let grid = subdivide(mesh, placement, DEFAULT_GRID_EDGE)?;
+        let mut projection = Projection::new(&grid);
         let model_from_world = placement.inverse();
-        let triangles = subdivide(mesh, placement, self.grid_edge)?;
-        let mut positions = Vec::with_capacity(triangles.positions.len());
-        let mut heights = Vec::with_capacity(triangles.positions.len());
-        // Whether the vertex followed a visible surface rather than its own floor, so the
-        // steep-triangle log can say which query produced it.
-        let mut sampled = Vec::with_capacity(triangles.positions.len());
-        let mut dropped = 0;
-        let bias = self.bias.clamp(0.0, 0.1);
-        for world in &triangles.positions {
-            // Each vertex has its own floor: next to a step or a ledge the column under it
-            // is what counts, not the caster's floor.
-            let floor = floor_at(world.x, world.z).unwrap_or(ground_y);
-            let ceiling = floor + window;
-            // The rise window is this module's contract: a surface outside it is not a
-            // carpet or a tread, whatever the caller's query returned.
-            let draped = surface_at(world.x, world.z, ceiling, floor)
-                .filter(|surface| (floor..=ceiling).contains(surface));
-            sampled.push(draped.is_some());
-            if draped.is_some() {
-                dropped += 1;
+        for (index, world) in grid.positions.iter().enumerate() {
+            let receiver = floor_at(world.x, world.z).and_then(|floor| {
+                let ceiling = floor + self.window;
+                surface_at(world.x, world.z, ceiling, floor)
+                    .filter(|height| (floor..=ceiling).contains(height))
+            });
+            if let Some(height) = receiver {
+                let point = Vec3::new(world.x, height + DRAPE_BIAS, world.z);
+                projection.push(index, point, model_from_world);
             }
-            // A column with no visible surface inside the rise window stays on its own
-            // collision floor instead of following a wall top, a shelf or the authored hover.
-            let height = draped.unwrap_or(floor) + bias;
-            heights.push(height);
-            let local = model_from_world.transform_point3(Vec3::new(world.x, height, world.z));
-            positions.push(local.to_array());
         }
-        // A triangle whose vertices landed on surfaces more than a tread apart would draw as
-        // a shard, whatever the rise limit allowed each single vertex; so would one that now
-        // lies on a riser or a carved face. Both are dropped.
-        let mut indices = Vec::with_capacity(triangles.indices.len());
-        let mut discarded = 0;
-        let mut steep_discarded = 0;
-        let mut steep_floor_vertices = 0;
-        let mut max_edge_span = 0.0f32;
-        let mut min_normal_y = f32::INFINITY;
-        for &triangle in triangles.indices.as_chunks::<3>().0 {
-            let span = height_span(&triangle, &heights);
-            if span > MAX_DRAPED_EDGE_SPAN {
-                discarded += 1;
-                continue;
-            }
-            let point = |index: u32, y: f32| {
-                let world = triangles.positions[index as usize];
-                Vec3::new(world.x, y, world.z)
-            };
-            let authored = triangle.map(|index| triangles.positions[index as usize]);
-            let draped = triangle.map(|index| point(index, heights[index as usize]));
-            // The authored triangle is the flat plane the effect sits on; its normal says
-            // which way the drawn mesh's winding faces, so a draped triangle that flipped
-            // over counts as downward too.
-            let up = (authored[1] - authored[0])
-                .cross(authored[2] - authored[0])
-                .y
-                .signum();
-            let normal = (draped[1] - draped[0]).cross(draped[2] - draped[0]);
-            let length = normal.length();
-            let normal_y = if length <= f32::EPSILON {
-                0.0
-            } else {
-                normal.y / length * up
-            };
-            if normal_y < MIN_DRAPED_NORMAL_Y {
-                steep_discarded += 1;
-                steep_floor_vertices += triangle
-                    .iter()
-                    .filter(|index| !sampled[**index as usize])
-                    .count();
-                continue;
-            }
-            max_edge_span = max_edge_span.max(span);
-            min_normal_y = min_normal_y.min(normal_y);
-            indices.extend_from_slice(&triangle);
-        }
-        Some(DrapedBatch {
-            positions,
-            uvs: triangles.uvs,
-            uvs2: triangles.uvs2,
-            colors: triangles.colors,
-            indices,
-            dropped,
-            discarded,
-            steep_discarded,
-            steep_floor_vertices,
-            max_edge_span,
-            min_normal_y: if min_normal_y.is_finite() {
-                min_normal_y
-            } else {
-                0.0
-            },
-        })
+        Some(projection.finish(self))
     }
 }
 
-/// Vertical span of one triangle's draped vertices; infinite when an index is missing.
-fn height_span(triangle: &[u32], heights: &[f32]) -> f32 {
-    let mut low = f32::INFINITY;
-    let mut high = f32::NEG_INFINITY;
-    for &index in triangle {
-        let Some(&height) = heights.get(index as usize) else {
-            return f32::INFINITY;
-        };
-        low = low.min(height);
-        high = high.max(height);
-    }
-    high - low
+/// A representational tolerance of one f32 relative epsilon at the authored coordinate
+/// scale, not a world-space thickness. The calculation never includes world translation.
+fn precision_scale(points: &[[f32; 3]]) -> f32 {
+    points.iter().flatten().map(|v| v.abs()).fold(0.0, f32::max) * f32::EPSILON
 }
 
-struct Analysis {
-    min: Vec3,
-    max: Vec3,
-    total_area: f32,
-    horizontal_area: f32,
-}
-
-fn analyze(mesh: &BatchMesh<'_>, placement: Affine3A) -> Option<Analysis> {
-    if mesh.indices.len() < 3 || !mesh.indices.len().is_multiple_of(3) {
+/// Height of the batch's common source plane. Every nondegenerate face and every
+/// referenced authored normal must agree with the model's vertical axis.
+pub fn ground_plane(mesh: &BatchMesh<'_>, placement: Affine3A) -> Option<f32> {
+    let (triangles, remainder) = mesh.indices.as_chunks::<3>();
+    if triangles.is_empty() || !remainder.is_empty() {
         return None;
     }
-    let mut min = Vec3::splat(f32::INFINITY);
-    let mut max = Vec3::splat(f32::NEG_INFINITY);
-    let mut total_area = 0.0;
-    let mut horizontal_area = 0.0;
-    for triangle in mesh.indices.as_chunks::<3>().0 {
-        let corners = [
-            world_point(mesh, placement, triangle[0])?,
-            world_point(mesh, placement, triangle[1])?,
-            world_point(mesh, placement, triangle[2])?,
-        ];
-        for corner in corners {
-            min = min.min(corner);
-            max = max.max(corner);
+    let up = placement.matrix3.inverse().transpose() * glam::Vec3A::Y;
+    if !horizontal_normal(up.into()) {
+        return None;
+    }
+    let first = *mesh.positions.get(mesh.indices[0] as usize)?;
+    let height = first[1];
+    let tolerance = precision_scale(mesh.positions);
+    let mut has_area = false;
+    for triangle in triangles {
+        let corners = triangle.map(|index| mesh.positions.get(index as usize).copied());
+        let [Some(a), Some(b), Some(c)] = corners else {
+            return None;
+        };
+        if [a, b, c]
+            .iter()
+            .any(|p| !Vec3::from_array(*p).is_finite() || (p[1] - height).abs() > tolerance)
+        {
+            return None;
         }
-        let area = (corners[1] - corners[0])
-            .cross(corners[2] - corners[0])
-            .length()
-            * 0.5;
-        if !area.is_finite() {
-            continue;
-        }
-        total_area += area;
-        let normal_y = (corners[1] - corners[0])
-            .cross(corners[2] - corners[0])
-            .normalize_or_zero()
-            .y
-            .abs();
-        if normal_y >= MIN_GROUND_NORMAL_Y && has_ground_normals(mesh, placement, triangle) {
-            horizontal_area += area;
+        let normal = (Vec3::from_array(b) - Vec3::from_array(a))
+            .cross(Vec3::from_array(c) - Vec3::from_array(a));
+        if normal.length_squared() > 0.0 {
+            if !horizontal_normal(normal)
+                || !triangle.iter().all(|&i| {
+                    mesh.normals
+                        .get(i as usize)
+                        .is_some_and(|n| horizontal_normal(Vec3::from_array(*n)))
+                })
+            {
+                return None;
+            }
+            has_area = true;
         }
     }
-    (total_area > 0.0).then_some(Analysis {
-        min,
-        max,
-        total_area,
-        horizontal_area,
-    })
+    has_area.then_some(height)
 }
 
-/// The authored normals must also face up or down in world space. Absolute Y permits
-/// either winding; transforming by inverse transpose handles nonuniform model scale.
-fn has_ground_normals(mesh: &BatchMesh<'_>, placement: Affine3A, triangle: &[u32; 3]) -> bool {
-    let normal_transform = placement.matrix3.inverse().transpose();
-    triangle.iter().all(|&index| {
-        mesh.normals.get(index as usize).is_some_and(|normal| {
-            let world = normal_transform * glam::Vec3A::from_array(*normal);
-            world.normalize_or_zero().y.abs() >= MIN_GROUND_NORMAL_Y
-        })
-    })
+fn horizontal_normal(normal: Vec3) -> bool {
+    let unit = normal.normalize_or_zero();
+    unit.y.abs() > 0.0 && unit.x.abs() <= f32::EPSILON && unit.z.abs() <= f32::EPSILON
 }
 
 fn world_point(mesh: &BatchMesh<'_>, placement: Affine3A, index: u32) -> Option<Vec3> {
     let position = mesh.positions.get(index as usize)?;
     Some(placement.transform_point3(Vec3::from_array(*position)))
+}
+
+/// Keeps only sampled receivers and explicitly remaps their indices. Missing columns
+/// have no fabricated position or collision-floor alternative in the resulting mesh.
+struct Projection<'a> {
+    grid: &'a Tessellated,
+    remap: Vec<Option<u32>>,
+    world: Vec<Vec3>,
+    batch: DrapedBatch,
+}
+
+impl<'a> Projection<'a> {
+    fn new(grid: &'a Tessellated) -> Self {
+        Self {
+            grid,
+            remap: vec![None; grid.positions.len()],
+            world: Vec::new(),
+            batch: DrapedBatch {
+                positions: Vec::new(),
+                uvs: Vec::new(),
+                uvs2: grid.uvs2.as_ref().map(|_| Vec::new()),
+                colors: grid.colors.as_ref().map(|_| Vec::new()),
+                indices: Vec::new(),
+                dropped: 0,
+                missing_vertices: 0,
+                missing_triangles: 0,
+                discarded: 0,
+                steep_discarded: 0,
+                max_edge_span: 0.0,
+                min_normal_y: 1.0,
+            },
+        }
+    }
+
+    fn push(&mut self, index: usize, point: Vec3, model_from_world: Affine3A) {
+        self.remap[index] = Some(self.world.len() as u32);
+        self.world.push(point);
+        self.batch
+            .positions
+            .push(model_from_world.transform_point3(point).to_array());
+        self.batch.uvs.push(self.grid.uvs[index]);
+        if let (Some(source), Some(target)) = (&self.grid.uvs2, &mut self.batch.uvs2) {
+            target.push(source[index]);
+        }
+        if let (Some(source), Some(target)) = (&self.grid.colors, &mut self.batch.colors) {
+            target.push(source[index]);
+        }
+    }
+
+    fn finish(mut self, drape: &GroundDrape) -> DrapedBatch {
+        self.batch.dropped = self.world.len();
+        self.batch.missing_vertices = self.grid.positions.len() - self.world.len();
+        for triangle in self.grid.indices.as_chunks::<3>().0 {
+            self.emit_triangle(*triangle, drape);
+        }
+        self.batch
+    }
+
+    fn emit_triangle(&mut self, triangle: [u32; 3], drape: &GroundDrape) {
+        let [Some(a), Some(b), Some(c)] = triangle.map(|i| self.remap[i as usize]) else {
+            self.batch.missing_triangles += 1;
+            return;
+        };
+        let [p, q, r] = [a, b, c].map(|i| self.world[i as usize]);
+        let span = p.y.max(q.y).max(r.y) - p.y.min(q.y).min(r.y);
+        if span > drape.window {
+            self.batch.discarded += 1;
+            return;
+        }
+        let [u, v, w] = triangle.map(|i| self.grid.positions[i as usize]);
+        let winding = (v - u).cross(w - u).y.signum();
+        let normal_y = (q - p).cross(r - p).normalize_or_zero().y * winding;
+        if normal_y < drape.min_normal_y {
+            self.batch.steep_discarded += 1;
+            return;
+        }
+        self.batch.max_edge_span = self.batch.max_edge_span.max(span);
+        self.batch.min_normal_y = self.batch.min_normal_y.min(normal_y);
+        self.batch.indices.extend_from_slice(&[a, b, c]);
+    }
 }
 
 /// The tessellated batch, still in world space.
@@ -322,11 +274,16 @@ struct Tessellated {
 /// A triangle is split into `n * n` sub-triangles per edge, so a ground plane's two large
 /// triangles become a regular grid. UVs interpolate linearly, keeping the authored mapping.
 fn subdivide(mesh: &BatchMesh<'_>, placement: Affine3A, edge: f32) -> Option<Tessellated> {
-    let edge = edge.max(0.02);
     // A stream that does not cover every position cannot interpolate every triangle.
     let vertices = mesh.positions.len();
-    let uvs2 = mesh.uvs2.filter(|uvs| uvs.len() == vertices);
-    let colors = mesh.colors.filter(|colors| colors.len() == vertices);
+    let uvs2 = mesh.uvs2;
+    let colors = mesh.colors;
+    if mesh.uvs.len() != vertices
+        || uvs2.is_some_and(|stream| stream.len() != vertices)
+        || colors.is_some_and(|stream| stream.len() != vertices)
+    {
+        return None;
+    }
     let mut tessellated = Tessellated {
         positions: Vec::new(),
         uvs: Vec::new(),
@@ -496,14 +453,7 @@ mod tests {
         // vertex only ever rises one tread above its own floor.
         let floor_at = |x: f32, _z: f32| stair_surface(x, 0.0, f32::INFINITY, f32::NEG_INFINITY);
         let draped = drape
-            .drape_batch(
-                &mesh,
-                Affine3A::IDENTITY,
-                0.0,
-                PLAYER_STEP_UP_HEIGHT,
-                floor_at,
-                stair_surface,
-            )
+            .drape_batch(&mesh, Affine3A::IDENTITY, 0.0, floor_at, stair_surface)
             .expect("draped");
         assert_eq!(draped.dropped, draped.positions.len());
         for (vertex, uv) in draped.positions.iter().zip(&draped.uvs) {
@@ -550,7 +500,6 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 |_, _, _, floor| Some(floor),
             )
@@ -582,14 +531,7 @@ mod tests {
             (floor..=ceiling).contains(&height).then_some(height)
         };
         let draped = drape
-            .drape_batch(
-                &mesh,
-                Affine3A::IDENTITY,
-                0.0,
-                PLAYER_STEP_UP_HEIGHT,
-                |_, _| Some(0.0),
-                surface,
-            )
+            .drape_batch(&mesh, Affine3A::IDENTITY, 0.0, |_, _| Some(0.0), surface)
             .expect("draped");
         let mut below = 0;
         let mut above = 0;
@@ -630,89 +572,127 @@ mod tests {
     }
 
     #[test]
-    fn a_hovering_ground_quad_drapes_onto_the_surface() {
+    fn attachment_offset_does_not_change_plane_classification() {
         let (positions, uvs, indices) = ground_quad();
-        let hovering: Vec<_> = positions
-            .iter()
-            .map(|[x, y, z]| [*x, y + 1.0, *z])
-            .collect();
-        let mesh = batch(&hovering, &uvs, &indices);
-        let drape = GroundDrape::default();
-        let draped = drape
+        let mesh = batch(&positions, &uvs, &indices);
+        let placement = Affine3A::from_translation(Vec3::new(0.0, 4.0, 0.0));
+        let draped = GroundDrape::default()
             .drape_batch(
                 &mesh,
-                Affine3A::IDENTITY,
+                placement,
                 0.0,
-                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 |_, _, _, _| Some(0.0),
             )
-            .expect("hovering ground quad drapes");
-        assert!(draped.dropped > 100, "dropped {}", draped.dropped);
-        let lowest = draped
-            .positions
-            .iter()
-            .fold(f32::INFINITY, |low, point| low.min(point[1]));
-        assert!(lowest >= 0.0, "lowest {lowest}");
-    }
-
-    #[test]
-    fn a_ground_quad_hovering_within_a_step_is_a_ground_batch() {
-        let (positions, uvs, indices) = ground_quad();
-        let hovering: Vec<_> = positions
-            .iter()
-            .map(|[x, y, z]| [*x, y + 1.0, *z])
-            .collect();
-        let mesh = batch(&hovering, &uvs, &indices);
-        let drape = GroundDrape::default();
-        assert!(drape.is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
-    }
-
-    #[test]
-    fn a_tilted_ground_plane_is_still_draped() {
-        let (positions, uvs, indices) = ground_quad();
-        let tilted: Vec<_> = positions
-            .iter()
-            .map(|[x, y, z]| [*x, y + 0.1 * x, *z])
-            .collect();
-        let mesh = batch(&tilted, &uvs, &indices);
-        let drape = GroundDrape::default();
-        assert!(drape.is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
-    }
-
-    /// A column with no visible surface in its rise window stays on its own collision
-    /// floor; it must not keep the authored hover or climb onto a wall top.
-    #[test]
-    fn vertices_without_a_surface_stay_on_their_own_collision_floor() {
-        let (positions, uvs, indices) = ground_quad();
-        let lifted: Vec<_> = positions
-            .iter()
-            .map(|[x, y, z]| [*x, y + 1.0, *z])
-            .collect();
-        let mesh = batch(&lifted, &uvs, &indices);
-        let drape = GroundDrape::default();
-        let draped = drape
-            .drape_batch(
-                &mesh,
-                Affine3A::IDENTITY,
-                0.0,
-                PLAYER_STEP_UP_HEIGHT,
-                |_, _| Some(0.0),
-                // A wall top 1.5 yd up is outside the rise window.
-                |_x, _z, _ceiling, _floor| Some(1.5),
-            )
-            .expect("draped");
-        assert_eq!(draped.dropped, 0, "no column may follow the wall top");
-        for vertex in &draped.positions {
+            .unwrap();
+        assert!(draped.triangle_count() > 100);
+        for vertex in draped.positions {
             assert!(
-                (vertex[1] - DRAPE_BIAS).abs() < 1e-4,
-                "vertex stays on its floor: {vertex:?}"
+                (placement.transform_point3(Vec3::from_array(vertex)).y - DRAPE_BIAS).abs() < 1e-4
             );
         }
     }
 
-    /// A vertex without a hit keeps its authored height, so a triangle that bridges the
-    /// two heights would stretch. Its edge span is more than a step, and it is dropped.
+    #[test]
+    fn elevated_plane_above_the_model_base_is_preserved() {
+        let (mut positions, uvs, indices) = ground_quad();
+        for p in &mut positions {
+            p[1] = 0.1;
+        }
+        let mesh = batch(&positions, &uvs, &indices);
+        assert_eq!(ground_plane(&mesh, Affine3A::IDENTITY), Some(0.1));
+        assert!(!GroundDrape::default().is_ground_batch(&mesh, Affine3A::IDENTITY, 0.0));
+    }
+
+    #[test]
+    fn tilted_and_mixed_planes_are_not_ground() {
+        let (mut positions, uvs, indices) = ground_quad();
+        positions[0][1] = 0.01;
+        assert_eq!(
+            ground_plane(&batch(&positions, &uvs, &indices), Affine3A::IDENTITY),
+            None
+        );
+        positions[0][1] = 0.0;
+        let tilted = Affine3A::from_rotation_x(0.1);
+        assert_eq!(
+            ground_plane(&batch(&positions, &uvs, &indices), tilted),
+            None
+        );
+    }
+
+    #[test]
+    fn no_visible_receiver_produces_no_geometry() {
+        let (positions, uvs, indices) = ground_quad();
+        let mesh = batch(&positions, &uvs, &indices);
+        for receiver in [None, Some(1.5), Some(-0.01)] {
+            let draped = GroundDrape::default()
+                .drape_batch(
+                    &mesh,
+                    Affine3A::IDENTITY,
+                    0.0,
+                    |_, _| Some(0.0),
+                    |_, _, _, _| receiver,
+                )
+                .unwrap();
+            assert!(draped.positions.is_empty());
+            assert!(draped.indices.is_empty());
+            assert!(draped.missing_vertices > 0 && draped.missing_triangles > 0);
+        }
+    }
+
+    #[test]
+    fn missing_collision_floor_never_queries_a_receiver() {
+        let (positions, uvs, indices) = ground_quad();
+        let mesh = batch(&positions, &uvs, &indices);
+        let draped = GroundDrape::default()
+            .drape_batch(
+                &mesh,
+                Affine3A::IDENTITY,
+                0.0,
+                |_, _| None,
+                |_, _, _, _| panic!("no collision floor"),
+            )
+            .unwrap();
+        assert!(draped.indices.is_empty() && draped.positions.is_empty());
+        assert!(draped.missing_vertices > 0);
+    }
+
+    #[test]
+    fn partial_receivers_emit_only_hit_vertices_and_preserve_attributes() {
+        let (positions, uvs, indices) = ground_quad();
+        let colors = [[0.2, 0.4, 0.6, 0.8]; 4];
+        let mut mesh = batch(&positions, &uvs, &indices);
+        mesh.uvs2 = Some(&uvs);
+        mesh.colors = Some(&colors);
+        let draped = GroundDrape::default()
+            .drape_batch(
+                &mesh,
+                Affine3A::IDENTITY,
+                0.0,
+                |_, _| Some(0.0),
+                |x, _, _, _| (x >= 0.0).then_some(0.3),
+            )
+            .unwrap();
+        assert!(draped.triangle_count() > 0 && draped.missing_triangles > 0);
+        assert!(draped.missing_vertices > 0);
+        assert_eq!(draped.uvs, draped.uvs2.unwrap());
+        for ((vertex, uv), color) in draped
+            .positions
+            .iter()
+            .zip(&draped.uvs)
+            .zip(draped.colors.unwrap())
+        {
+            assert!(vertex[0] >= 0.0 && (vertex[1] - 0.3 - DRAPE_BIAS).abs() < 1e-4);
+            assert!((uv[0] - (vertex[0] + 3.0) / 6.0).abs() < 1e-4);
+            assert!(
+                color
+                    .into_iter()
+                    .zip(colors[0])
+                    .all(|(a, b)| (a - b).abs() < 1e-5)
+            );
+        }
+    }
+
     /// A drawn mesh culls its back faces, so every draped triangle must keep the source
     /// triangle's winding; the opposite order rendered as a torn, mostly culled disc.
     #[test]
@@ -734,7 +714,6 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                PLAYER_STEP_UP_HEIGHT,
                 |_, _| Some(0.0),
                 |_, _, _, _| Some(0.0),
             )
@@ -755,9 +734,9 @@ mod tests {
     }
 
     /// A ledge inside one grid cell changes height less than the edge-span limit but tilts
-    /// the triangle past 45 degrees, so the normal rule drops it too.
+    /// the triangle beyond the movement slope limit, so the normal rule drops it too.
     #[test]
-    fn triangles_steeper_than_45_degrees_are_dropped() {
+    fn triangles_steeper_than_walkable_slope_are_dropped() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
         let drape = GroundDrape::default();
@@ -767,7 +746,6 @@ mod tests {
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                PLAYER_STEP_UP_HEIGHT,
                 floor_at,
                 |_x, _z, _ceiling, floor| Some(floor),
             )
@@ -783,7 +761,7 @@ mod tests {
             let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
             let normal = normal.normalize_or_zero();
             assert!(
-                normal.y.abs() >= MIN_DRAPED_NORMAL_Y,
+                normal.y.abs() >= shared::ground::min_walkable_normal_y(),
                 "kept triangle normal {normal:?}"
             );
         }
@@ -796,13 +774,12 @@ mod tests {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
         let drape = GroundDrape::default();
-        let floor_at = |x: f32, _z: f32| Some(if x < 0.0 { 0.0 } else { 1.0 });
+        let floor_at = |x: f32, _z: f32| Some(if x < 0.0 { 0.0 } else { 2.0 });
         let draped = drape
             .drape_batch(
                 &mesh,
                 Affine3A::IDENTITY,
                 0.0,
-                PLAYER_STEP_UP_HEIGHT,
                 floor_at,
                 |_x, _z, _ceiling, floor| Some(floor),
             )
@@ -820,7 +797,7 @@ mod tests {
             let span = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max)
                 - heights.iter().copied().fold(f32::INFINITY, f32::min);
             assert!(
-                span <= MAX_DRAPED_EDGE_SPAN,
+                span <= PLAYER_STEP_UP_HEIGHT,
                 "kept triangle spans {span}: {heights:?}"
             );
         }
@@ -837,8 +814,7 @@ mod tests {
             .drape_batch(
                 &mesh,
                 placement,
-                2.0,
-                1.6,
+                0.0,
                 |_, _| Some(2.0),
                 |_x, _z, _ceiling, _floor| Some(2.5),
             )
