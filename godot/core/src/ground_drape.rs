@@ -69,19 +69,16 @@ impl DrapedBatch {
 #[derive(Debug, Clone, Copy)]
 pub struct GroundDrape {
     step_up: f32,
-    snap_down: f32,
     min_normal_y: f32,
 }
 
 impl GroundDrape {
     /// Movement policy comes from the host's shared movement implementation.
-    pub fn new(step_up: f32, snap_down: f32, min_normal_y: f32) -> Self {
+    pub fn new(step_up: f32, min_normal_y: f32) -> Self {
         assert!(step_up.is_finite() && step_up > 0.0);
-        assert!(snap_down.is_finite() && snap_down >= 0.0);
         assert!((0.0..=1.0).contains(&min_normal_y));
         Self {
             step_up,
-            snap_down,
             min_normal_y,
         }
     }
@@ -98,8 +95,8 @@ impl GroundDrape {
         ground_plane(mesh, placement).is_some_and(|plane| plane == base_plane)
     }
 
-    /// Conform the selected source plane to actual visible receivers within the shared
-    /// ground-snap/step-height window. Missing floors/receivers emit no vertices or triangles.
+    /// Conform the selected source plane to actual visible receivers within one shared
+    /// step height on either side of collision. Missing floors/receivers emit no vertices or triangles.
     /// `None` denotes invalid streams or an exceeded tessellation resource budget.
     pub fn drape_batch(
         &self,
@@ -120,7 +117,7 @@ impl GroundDrape {
                 projection.batch.missing_floors += 1;
                 continue;
             };
-            let lower = floor - self.snap_down;
+            let lower = floor - self.step_up;
             let ceiling = floor + self.step_up;
             let receiver = surface_at(world.x, world.z, ceiling, lower)
                 .filter(|height| (lower..=ceiling).contains(height));
@@ -426,7 +423,6 @@ mod tests {
     fn movement_drape() -> GroundDrape {
         GroundDrape::new(
             PLAYER_STEP_UP_HEIGHT,
-            shared::movement::GROUND_SNAP_THRESHOLD,
             shared::ground::min_walkable_normal_y(),
         )
     }
@@ -655,11 +651,7 @@ mod tests {
     fn no_visible_receiver_produces_no_geometry() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        for receiver in [
-            None,
-            Some(1.5),
-            Some(-shared::movement::GROUND_SNAP_THRESHOLD - 0.01),
-        ] {
+        for receiver in [None, Some(1.5), Some(-PLAYER_STEP_UP_HEIGHT - 0.01)] {
             let draped = movement_drape()
                 .drape_batch(
                     &mesh,
@@ -676,12 +668,11 @@ mod tests {
     }
 
     #[test]
-    fn receivers_below_collision_use_shared_ground_snap_window() {
+    fn receivers_below_collision_use_shared_step_height() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        let snap = shared::movement::GROUND_SNAP_THRESHOLD;
         let floor = 5.0;
-        let receiver = floor - snap;
+        let receiver = floor - PLAYER_STEP_UP_HEIGHT;
         let draped = movement_drape()
             .drape_batch(
                 &mesh,
@@ -705,8 +696,57 @@ mod tests {
         );
         assert_eq!(
             draped.receiver_offsets,
-            BTreeMap::from([((-snap * 100.0).round() as i32, draped.positions.len())])
+            BTreeMap::from([(
+                (-PLAYER_STEP_UP_HEIGHT * 100.0).round() as i32,
+                draped.positions.len(),
+            )])
         );
+    }
+
+    #[test]
+    fn collision_ramp_drapes_onto_lower_render_treads() {
+        use crate::render_surface::RenderSurface;
+
+        let (positions, uvs, indices) = ground_quad();
+        let mesh = batch(&positions, &uvs, &indices);
+        // Karazhan's render treads are separated by approximately 0.55 yd. Its
+        // collision-only ramp reaches the next lip before the visible tread rises.
+        let rise = 0.55;
+        let vertices = vec![
+            Vec3::new(-4.0, 0.0, -4.0),
+            Vec3::new(0.0, 0.0, -4.0),
+            Vec3::new(0.0, 0.0, 4.0),
+            Vec3::new(-4.0, 0.0, 4.0),
+            Vec3::new(0.0, rise, -4.0),
+            Vec3::new(4.0, rise, -4.0),
+            Vec3::new(4.0, rise, 4.0),
+            Vec3::new(0.0, rise, 4.0),
+        ];
+        let surface =
+            RenderSurface::build(vertices, vec![[0, 2, 1], [0, 3, 2], [4, 6, 5], [4, 7, 6]])
+                .expect("render treads");
+        let draped = movement_drape()
+            .drape_batch(
+                &mesh,
+                Affine3A::IDENTITY,
+                0.0,
+                |x, _| Some((x + 4.0) * rise / 4.0),
+                |x, z, ceiling, floor| surface.highest_upward_below(x, z, ceiling, floor),
+            )
+            .expect("draped");
+        assert_eq!(draped.missing_vertices, 0);
+        assert_eq!(draped.missing_triangles, 0);
+        assert!(draped.steep_discarded > 0);
+        assert!(draped.receiver_offsets.keys().any(|&offset| offset < -30));
+        for &[x, y, _] in &draped.positions {
+            let tread = if x >= 0.0 { rise } else { 0.0 };
+            assert!((y - tread - DRAPE_BIAS).abs() < 1e-5);
+        }
+        for triangle in draped.indices.as_chunks::<3>().0 {
+            let heights = triangle.map(|i| draped.positions[i as usize][1]);
+            assert!((heights[0] - heights[1]).abs() < 1e-5);
+            assert!((heights[0] - heights[2]).abs() < 1e-5);
+        }
     }
 
     #[test]
