@@ -9,6 +9,7 @@
 //! Nothing here is used by movement, the server or the navmesh.
 
 use glam::{Affine3A, Vec3};
+use std::collections::BTreeMap;
 
 /// Target world edge length in yards, specified by the surface-following PLAN item.
 pub const DEFAULT_GRID_EDGE: f32 = 0.25;
@@ -41,6 +42,11 @@ pub struct DrapedBatch {
     pub dropped: usize,
     /// Subdivided vertices for which no receiver was found.
     pub missing_vertices: usize,
+    /// Missing vertices without even a collision floor. The remainder had no visible receiver.
+    pub missing_floors: usize,
+    /// Signed render height minus collision height, rounded to hundredths of a yard
+    /// for reporting only. Neither the bucket size nor the bias affects receiver admission.
+    pub receiver_offsets: BTreeMap<i32, usize>,
     /// Triangles removed because at least one vertex had no receiver.
     pub missing_triangles: usize,
     /// Triangles removed because a draped edge spans more than the shared step height.
@@ -59,20 +65,23 @@ impl DrapedBatch {
     }
 }
 
-/// Movement supplies both limits; the remaining distances are render precision only.
+/// Movement supplies all limits; the remaining distances are render precision only.
 #[derive(Debug, Clone, Copy)]
 pub struct GroundDrape {
-    window: f32,
+    step_up: f32,
+    snap_down: f32,
     min_normal_y: f32,
 }
 
 impl GroundDrape {
     /// Movement policy comes from the host's shared movement implementation.
-    pub fn new(window: f32, min_normal_y: f32) -> Self {
-        assert!(window.is_finite() && window > 0.0);
+    pub fn new(step_up: f32, snap_down: f32, min_normal_y: f32) -> Self {
+        assert!(step_up.is_finite() && step_up > 0.0);
+        assert!(snap_down.is_finite() && snap_down >= 0.0);
         assert!((0.0..=1.0).contains(&min_normal_y));
         Self {
-            window,
+            step_up,
+            snap_down,
             min_normal_y,
         }
     }
@@ -90,7 +99,7 @@ impl GroundDrape {
     }
 
     /// Conform the selected source plane to actual visible receivers within the shared
-    /// step-height window. Missing floors/receivers emit no vertices or triangles.
+    /// ground-snap/step-height window. Missing floors/receivers emit no vertices or triangles.
     /// `None` denotes invalid streams or an exceeded tessellation resource budget.
     pub fn drape_batch(
         &self,
@@ -107,12 +116,17 @@ impl GroundDrape {
         let mut projection = Projection::new(&grid);
         let model_from_world = placement.inverse();
         for (index, world) in grid.positions.iter().enumerate() {
-            let receiver = floor_at(world.x, world.z).and_then(|floor| {
-                let ceiling = floor + self.window;
-                surface_at(world.x, world.z, ceiling, floor)
-                    .filter(|height| (floor..=ceiling).contains(height))
-            });
+            let Some(floor) = floor_at(world.x, world.z).filter(|floor| floor.is_finite()) else {
+                projection.batch.missing_floors += 1;
+                continue;
+            };
+            let lower = floor - self.snap_down;
+            let ceiling = floor + self.step_up;
+            let receiver = surface_at(world.x, world.z, ceiling, lower)
+                .filter(|height| (lower..=ceiling).contains(height));
             if let Some(height) = receiver {
+                let offset = height - floor;
+                projection.record_receiver_offset(offset);
                 let point = Vec3::new(world.x, height + DRAPE_BIAS, world.z);
                 projection.push(index, point, model_from_world);
             }
@@ -204,6 +218,8 @@ impl<'a> Projection<'a> {
                 indices: Vec::new(),
                 dropped: 0,
                 missing_vertices: 0,
+                missing_floors: 0,
+                receiver_offsets: BTreeMap::new(),
                 missing_triangles: 0,
                 discarded: 0,
                 steep_discarded: 0,
@@ -211,6 +227,12 @@ impl<'a> Projection<'a> {
                 min_normal_y: 1.0,
             },
         }
+    }
+
+    fn record_receiver_offset(&mut self, offset: f32) {
+        // Histogram-only quantization, in hundredths of a yard.
+        let bucket = (offset * 100.0).round() as i32;
+        *self.batch.receiver_offsets.entry(bucket).or_default() += 1;
     }
 
     fn push(&mut self, index: usize, point: Vec3, model_from_world: Affine3A) {
@@ -244,7 +266,7 @@ impl<'a> Projection<'a> {
         };
         let [p, q, r] = [a, b, c].map(|i| self.world[i as usize]);
         let span = p.y.max(q.y).max(r.y) - p.y.min(q.y).min(r.y);
-        if span > drape.window {
+        if span > drape.step_up {
             self.batch.discarded += 1;
             return;
         }
@@ -404,6 +426,7 @@ mod tests {
     fn movement_drape() -> GroundDrape {
         GroundDrape::new(
             PLAYER_STEP_UP_HEIGHT,
+            shared::movement::GROUND_SNAP_THRESHOLD,
             shared::ground::min_walkable_normal_y(),
         )
     }
@@ -509,7 +532,7 @@ mod tests {
                 Affine3A::IDENTITY,
                 0.0,
                 |_, _| Some(0.0),
-                |_, _, _, floor| Some(floor),
+                |_, _, _, _| Some(0.0),
             )
             .unwrap();
         for triangle in result.indices.as_chunks::<3>().0 {
@@ -632,7 +655,11 @@ mod tests {
     fn no_visible_receiver_produces_no_geometry() {
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        for receiver in [None, Some(1.5), Some(-0.01)] {
+        for receiver in [
+            None,
+            Some(1.5),
+            Some(-shared::movement::GROUND_SNAP_THRESHOLD - 0.01),
+        ] {
             let draped = movement_drape()
                 .drape_batch(
                     &mesh,
@@ -646,6 +673,40 @@ mod tests {
             assert!(draped.indices.is_empty());
             assert!(draped.missing_vertices > 0 && draped.missing_triangles > 0);
         }
+    }
+
+    #[test]
+    fn receivers_below_collision_use_shared_ground_snap_window() {
+        let (positions, uvs, indices) = ground_quad();
+        let mesh = batch(&positions, &uvs, &indices);
+        let snap = shared::movement::GROUND_SNAP_THRESHOLD;
+        let floor = 5.0;
+        let receiver = floor - snap;
+        let draped = movement_drape()
+            .drape_batch(
+                &mesh,
+                Affine3A::IDENTITY,
+                0.0,
+                |_, _| Some(floor),
+                |_, _, upper, lower| {
+                    assert_eq!(lower, receiver);
+                    assert_eq!(upper, floor + PLAYER_STEP_UP_HEIGHT);
+                    Some(receiver)
+                },
+            )
+            .unwrap();
+        assert!(draped.triangle_count() > 100);
+        assert_eq!(draped.missing_vertices, 0);
+        assert!(
+            draped
+                .positions
+                .iter()
+                .all(|p| (p[1] - receiver - DRAPE_BIAS).abs() <= 1e-6)
+        );
+        assert_eq!(
+            draped.receiver_offsets,
+            BTreeMap::from([((-snap * 100.0).round() as i32, draped.positions.len())])
+        );
     }
 
     #[test]
@@ -663,6 +724,8 @@ mod tests {
             .unwrap();
         assert!(draped.indices.is_empty() && draped.positions.is_empty());
         assert!(draped.missing_vertices > 0);
+        assert_eq!(draped.missing_floors, draped.missing_vertices);
+        assert!(draped.receiver_offsets.is_empty());
     }
 
     #[test]
@@ -750,13 +813,9 @@ mod tests {
         let drape = movement_drape();
         let floor_at = |x: f32, _z: f32| Some(if x > 0.0 { 0.5 } else { 0.0 });
         let draped = drape
-            .drape_batch(
-                &mesh,
-                Affine3A::IDENTITY,
-                0.0,
-                floor_at,
-                |_x, _z, _ceiling, floor| Some(floor),
-            )
+            .drape_batch(&mesh, Affine3A::IDENTITY, 0.0, floor_at, |x, z, _, _| {
+                floor_at(x, z)
+            })
             .expect("draped");
         assert!(draped.steep_discarded > 0, "no steep triangle was dropped");
         assert!(
@@ -784,13 +843,9 @@ mod tests {
         let drape = movement_drape();
         let floor_at = |x: f32, _z: f32| Some(if x < 0.0 { 0.0 } else { 2.0 });
         let draped = drape
-            .drape_batch(
-                &mesh,
-                Affine3A::IDENTITY,
-                0.0,
-                floor_at,
-                |_x, _z, _ceiling, floor| Some(floor),
-            )
+            .drape_batch(&mesh, Affine3A::IDENTITY, 0.0, floor_at, |x, z, _, _| {
+                floor_at(x, z)
+            })
             .expect("draped");
         assert!(draped.discarded > 0, "no bridging triangle was dropped");
         assert!(
