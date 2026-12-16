@@ -36,11 +36,12 @@ impl Surface {
         let vertex_count = self.vertex_count();
         self.normals.len() == vertex_count
             && self.uvs.len() == vertex_count
+            && (self.uv2.is_empty() || self.uv2.len() == vertex_count)
             && self
                 .colors
                 .as_ref()
                 .is_none_or(|colors| colors.len() == vertex_count)
-            && (self.weights.is_empty()
+            && ((self.weights.is_empty() && self.bones.is_empty())
                 || (self.bones.len() == 4 * vertex_count && self.weights.len() == 4 * vertex_count))
     }
 
@@ -48,22 +49,24 @@ impl Surface {
     /// front faces become clockwise, and vice versa. A trailing partial
     /// triangle is left unchanged.
     pub fn reverse_winding(&mut self) {
-        for triangle in self.indices.as_chunks_mut::<3>().0 {
-            triangle.swap(1, 2);
-        }
+        reverse_winding(&mut self.indices);
     }
 
     /// Append `other`'s triangles after this surface's vertices, rebasing its
-    /// indices. Streams absent on either side stay absent, so callers merge
-    /// only surfaces whose [`streams_aligned`] results are equal.
+    /// indices. Start an empty block with all streams of the first surface.
     pub fn append(&mut self, other: Surface) {
+        if self.positions.is_empty() {
+            *self = other;
+            return;
+        }
         let base = self.vertex_count() as u32;
         self.positions.extend(other.positions);
         self.normals.extend(other.normals);
         self.uvs.extend(other.uvs);
         self.uv2.extend(other.uv2);
-        if let (Some(colors), Some(other_colors)) = (&mut self.colors, other.colors) {
-            colors.extend(other_colors);
+        match (&mut self.colors, other.colors) {
+            (Some(colors), Some(other_colors)) => colors.extend(other_colors),
+            _ => self.colors = None,
         }
         self.bones.extend(other.bones);
         self.weights.extend(other.weights);
@@ -115,7 +118,8 @@ mod tests {
             surface.colors = Some(vec![[1.0; 4]; 3]);
             surface
         };
-        let mut both = colored();
+        let mut both = Surface::default();
+        both.append(colored());
         both.append(colored());
         assert_eq!(both.colors.as_ref().map(Vec::len), Some(6));
 
