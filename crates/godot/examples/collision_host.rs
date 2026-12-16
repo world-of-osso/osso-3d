@@ -24,9 +24,9 @@ impl CollisionHost {
         if mapped {
             mapping.insert("other", (16, 4));
         }
-        match build_authored_collision(&mut self.to_gd(), &scene, &mapping) {
-            Ok(count) => count.to_string().into(),
-            Err(error) => error.into(),
+        match build_authored_collision(&mut self.to_gd().upcast::<Node3D>(), &scene, &mapping) {
+            Ok(count) => GString::from(count.to_string().as_str()),
+            Err(error) => GString::from(error.as_str()),
         }
     }
 }
