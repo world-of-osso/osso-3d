@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "glb_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "unproved": [],
+  "actors": [{
+    "id": "fixture", "body": "static",
+    "trs": {"translation":[2,1,0],"rotation":[0,1,0,0],"scale":[2,2,2]},
+    "shapes": [
+      {"id":"b","enabled":true,"filter":"solid","material_id":"stone",
+       "trs":{"translation":[1,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+       "geometry":{"kind":"box","size":[1,2,1]}},
+      {"id":"s","enabled":true,"filter":"solid","material_id":"stone",
+       "trs":{"translation":[3,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+       "geometry":{"kind":"sphere","radius":0.5}},
+      {"id":"c","enabled":true,"filter":"solid","material_id":"stone",
+       "trs":{"translation":[5,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+       "geometry":{"kind":"capsule","radius":0.5,"height":3}},
+      {"id":"m","enabled":true,"filter":"solid","material_id":"stone",
+       "trs":{"translation":[7,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+       "geometry":{"kind":"triangle_mesh","vertices":[[0,0,0],[1,0,0],[0,0,1]],"indices":[[0,1,2]],"backface_collision":true}},
+      {"id":"h","enabled":true,"filter":"other","material_id":"stone",
+       "trs":{"translation":[9,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+       "geometry":{"kind":"convex_hull","points":[[0,0,0],[1,0,0],[0,1,0],[0,0,1]]}},
+      {"id":"disabled","enabled":false,"filter":"solid","material_id":"stone",
+       "trs":{"translation":[1,5,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+       "geometry":{"kind":"sphere","radius":1}}
+    ]
+  }]
+}

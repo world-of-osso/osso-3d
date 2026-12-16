@@ -10,3 +10,8 @@ godot = { version = "0.5.5", features = ["api-4-7"] }
 # Shared mesh indexing and scene bounds.
 osso-3d = { path = "../geometry" }
 glam = "0.33.2"
+
+# A test host only; the library itself does not register an extension.
+[[example]]
+name = "collision_host"
+crate-type = ["cdylib"]

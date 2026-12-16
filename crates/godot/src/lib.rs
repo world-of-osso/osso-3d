@@ -12,6 +12,8 @@ use godot::{
 use osso_3d::scene::{Bounds, triangle_vertices};
 use std::path::Path;
 
+mod authored;
+pub use authored::build_authored_collision;
 pub mod camera;
 pub mod mesh;
 pub mod pose_writer;

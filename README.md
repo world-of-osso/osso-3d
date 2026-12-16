@@ -14,6 +14,15 @@ godot --headless --path . --script res://tests/render_addon.gd
 
 The addon provides bloom, TAA and RCAS at `res://addons/osso_3d/`. Import it into the project before starting a client. The tests in `tests/` run independently of game scenes.
 
+[Authored collision v1](docs/specs/authored-collision.md) is an explicit alternative to visible mesh collision. Run the synthetic CPU tests and Linux x86-64 host fixture with:
+
+```sh
+python3 scripts/engine-build.py --test -p osso-3d --test authored authored_
+cargo build --locked -p osso-3d-godot --example collision_host
+cp tests/collision_host.gdextension.in target/debug/examples/collision_host.gdextension
+godot --headless --path . --script res://tests/collision.gd
+```
+
 ## Origin
 
 Path-filtered history from `world-of-osso/game-engine` through `bfe2fe46f3be09bd41020515654866f22c39deeb`. The import retains the original file history for whole files, including the earlier paths of the surface, IK, sky, pose and postprocessing code. For functions split out of client modules, history begins with their extraction commits. The imported tree is `ae8d4953d8a643ab90d49da2e3b5f6be20ee7675`.
