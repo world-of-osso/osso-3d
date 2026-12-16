@@ -1,4 +1,4 @@
-use game_engine_core::sky_cubemap_data::{
+use osso_3d::sky::{
     ENV_MAP_SIZE, build_sky_cubemap, cubemap_direction, sky_band_at_elevation, sky_dome_profile,
     sky_gradient_color,
 };

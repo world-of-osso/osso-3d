@@ -12,8 +12,10 @@ use godot::{
 use osso_3d::scene::{Bounds, triangle_vertices};
 use std::path::Path;
 
+pub mod camera;
 pub mod mesh;
 pub mod pose_writer;
+pub mod sky;
 
 /// Load `path` at runtime via `GLTFDocument` and return the scene root.
 /// Oversized meshes are hidden by `hide_oversized_meshes` once in-tree.

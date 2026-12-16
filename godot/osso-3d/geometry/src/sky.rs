@@ -1,4 +1,4 @@
-//! Bevy-free procedural sky profile and linear RGBA16F cubemap pixels.
+//! Procedural sky profile and linear RGBA16F cubemap pixels.
 
 use std::sync::OnceLock;
 

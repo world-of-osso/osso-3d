@@ -5,4 +5,5 @@ pub mod ground_drape;
 pub mod pose;
 pub mod render_surface;
 pub mod scene;
+pub mod sky;
 pub mod surface;
