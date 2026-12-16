@@ -12,6 +12,13 @@ func run() -> void:
     var host: Node3D = ClassDB.instantiate("CollisionHost")
     host.position = Vector3(10, 2, 1)
     root.add_child(host)
+    host.scale = Vector3(1, 2, 1)
+    var invalid: String = host.call("attach", true)
+    if not invalid.contains("rigid root") or host.get_child_count() != 0:
+        push_error("Expected scaled root rejection, got %s" % invalid)
+        quit(1)
+        return
+    host.scale = Vector3.ONE
     var failure: String = host.call("attach", false)
     if not failure.contains("unmapped filter") or host.get_child_count() != 0:
         push_error("Expected atomic filter failure, got %s" % failure)

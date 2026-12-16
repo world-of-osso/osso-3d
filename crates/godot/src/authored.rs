@@ -1,4 +1,5 @@
 use godot::{
+    builtin::math::ApproxEq,
     classes::{
         BoxShape3D, CapsuleShape3D, CollisionShape3D, ConcavePolygonShape3D, ConvexPolygonShape3D,
         Node3D, Shape3D, SphereShape3D, StaticBody3D,
@@ -14,6 +15,17 @@ pub fn build_authored_collision(
     validated: &ValidatedCollision,
     mapping: &HashMap<&str, (u32, u32)>,
 ) -> Result<usize, String> {
+    if !root.is_inside_tree() {
+        return Err("authored collision requires an in-tree root".into());
+    }
+    let transform = root.get_global_transform();
+    let basis = transform.basis;
+    if !transform.is_finite()
+        || basis.determinant() <= 0.0
+        || !(basis.transposed() * basis).approx_eq(&Basis::IDENTITY)
+    {
+        return Err("authored collision requires a rigid root transform".into());
+    }
     for shape in validated.shapes() {
         if !mapping.contains_key(shape.filter.as_str()) {
             return Err(format!(
