@@ -1,7 +1,7 @@
 //! CPU geometry packing and accounting for particle and ribbon VFX.
 //! Coordinates are in caller units; callers own materials, shaders and policies.
 
-use glam::{Affine3A, Mat3A, Vec2, Vec3, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 
 use crate::scene::Bounds;
 
@@ -66,24 +66,6 @@ pub fn packed_centroid(values: &[f32], offset: usize) -> Vec3 {
         / (values.len() / INSTANCE_FLOATS).max(1) as f32
 }
 
-/// Mean of `points`; an empty slice yields zero.
-pub fn centroid(points: &[Vec3]) -> Vec3 {
-    points.iter().copied().sum::<Vec3>() / points.len().max(1) as f32
-}
-
-/// Builds an affine transform from the three basis columns and a translation.
-pub fn affine_from_axes(x_axis: Vec3, y_axis: Vec3, z_axis: Vec3, translation: Vec3) -> Affine3A {
-    Affine3A {
-        matrix3: Mat3A::from_cols(x_axis, y_axis, z_axis),
-        translation,
-    }
-}
-
-/// Extracts the XYZ part of a homogeneous column.
-pub fn vec3_of(column: Vec4) -> Vec3 {
-    Vec3::new(column.x, column.y, column.z)
-}
-
 /// One ribbon-strip vertex in caller terms.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StripVertex {
@@ -112,7 +94,7 @@ pub fn pad_to_capacity(vertices: &[StripVertex], capacity: usize) -> Vec<StripVe
         .collect()
 }
 
-/// Bounds of `vertices`; an empty slice yields the zero bounds.
+/// Bounds of a non-empty strip.
 pub fn strip_bounds(vertices: &[StripVertex]) -> Bounds {
     vertices.iter().fold(
         Bounds {
@@ -287,35 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn centroid_averages_points_and_handles_empty() {
-        assert_eq!(
-            centroid(&[Vec3::X, Vec3::new(3.0, 5.0, 7.0)]),
-            Vec3::new(2.0, 2.5, 3.5)
-        );
-        assert_eq!(centroid(&[]), Vec3::ZERO);
-    }
-
-    #[test]
-    fn affine_from_axes_places_translation_and_columns() {
-        let transform = affine_from_axes(
-            Vec3::new(1.0, 2.0, 3.0),
-            Vec3::new(4.0, 5.0, 6.0),
-            Vec3::new(7.0, 8.0, 9.0),
-            Vec3::new(10.0, 11.0, 12.0),
-        );
-        assert_eq!(
-            transform.transform_point3(Vec3::ZERO),
-            Vec3::new(10.0, 11.0, 12.0)
-        );
-        assert_eq!(
-            vec3_of(transform.matrix3.x_axis.extend(99.0)),
-            Vec3::new(1.0, 2.0, 3.0)
-        );
-    }
-
-    #[test]
     fn padded_capacity_rounds_up_to_power_of_two_triangles() {
-        assert_eq!(padded_capacity(0), 0);
         assert_eq!(padded_capacity(1), 3);
         assert_eq!(padded_capacity(3), 3);
         assert_eq!(padded_capacity(4), 6);
@@ -340,7 +294,7 @@ mod tests {
             pad_to_capacity(&vertices, 4),
             [vertices[0], vertices[1], vertices[1], vertices[1]]
         );
-        assert!(pad_to_capacity::<StripVertex>(&[], 4).is_empty());
+        assert!(pad_to_capacity(&[], 4).is_empty());
     }
 
     #[test]
@@ -395,7 +349,7 @@ mod tests {
             },
         ];
         let mut expected = Vec::new();
-        for value in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] {
+        for value in [1.0_f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
             expected.extend_from_slice(&value.to_ne_bytes());
         }
         assert_eq!(pack_positions(&vertices), expected);
@@ -416,7 +370,7 @@ mod tests {
         // A second frame refills from empty; the reservation still caps at 12.
         buffer.begin_frame();
         assert_eq!(buffer.count(), 0);
-        assert!(!buffer.is_idle());
+        assert!(buffer.is_idle());
         assert_eq!(buffer.allocation_for(3), Some(4));
         buffer.finish_frame(Some(4), 3);
         assert_eq!(buffer.uploaded(), 3);

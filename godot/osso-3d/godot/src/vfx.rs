@@ -4,7 +4,7 @@
 
 use godot::{
     classes::{
-        ArrayMesh, Mesh, MeshInstance3D, MultiMesh, MultiMeshInstance3D, Node3D, ShaderMaterial,
+        ArrayMesh, Mesh, MultiMesh, MultiMeshInstance3D, Node3D, ShaderMaterial,
         geometry_instance_3d::ShadowCastingSetting,
         mesh::{ArrayFormat, ArrayType, PrimitiveType},
         multi_mesh::TransformFormat,
@@ -55,8 +55,8 @@ impl InstancePool {
         &self.node
     }
 
-    pub fn material(&self) -> &Gd<ShaderMaterial> {
-        &self.material
+    pub fn material_mut(&mut self) -> &mut Gd<ShaderMaterial> {
+        &mut self.material
     }
 
     pub fn reserve(&mut self, capacity: usize) {
@@ -77,7 +77,7 @@ impl InstancePool {
     }
 
     pub fn buffer(&self) -> &[f32] {
-        &self.buffer.buffer()
+        self.buffer.buffer()
     }
 
     /// Appends already-packed instances until the pool is full.
@@ -143,35 +143,23 @@ impl MeshBatches {
         Self { nodes }
     }
 
-    /// Sets each batch's instances from `transforms` and `colors` (RGBA, with
-    /// alpha already faded by the caller). Returns the instance count.
-    pub fn draw(&mut self, transforms: &[glam::Affine3A], colors: &[glam::Vec4]) -> usize {
+    /// Submit transforms in caller order without staging a second copy of the particles.
+    pub fn draw<T>(
+        &mut self,
+        particles: &[T],
+        instance: impl Fn(&T) -> (Transform3D, Color),
+    ) -> usize {
         for node in &mut self.nodes {
             let mut mesh = node.get_multimesh().expect("mesh batch multimesh");
-            mesh.set_instance_count(transforms.len() as i32);
-            for (index, transform) in transforms.iter().enumerate() {
-                let matrix = transform.matrix3;
-                let translation = transform.translation;
-                mesh.set_instance_transform(
-                    index as i32,
-                    Transform3D::new(
-                        Basis::from_cols(
-                            vector(matrix.x_axis),
-                            vector(matrix.y_axis),
-                            vector(matrix.z_axis),
-                        ),
-                        vector(translation),
-                    ),
-                );
-                let color = colors[index];
-                mesh.set_instance_color(
-                    index as i32,
-                    Color::from_rgba(color.x, color.y, color.z, color.w),
-                );
+            mesh.set_instance_count(particles.len() as i32);
+            for (index, particle) in particles.iter().enumerate() {
+                let (transform, color) = instance(particle);
+                mesh.set_instance_transform(index as i32, transform);
+                mesh.set_instance_color(index as i32, color);
             }
-            mesh.set_visible_instance_count(transforms.len() as i32);
+            mesh.set_visible_instance_count(particles.len() as i32);
         }
-        transforms.len()
+        particles.len()
     }
 }
 
@@ -185,133 +173,70 @@ impl Drop for MeshBatches {
     }
 }
 
-/// One dynamic triangle strip on a shared `ArrayMesh`, grown only when its
-/// triangle capacity is exhausted; otherwise updated in place.
-pub struct DynamicStrip {
-    meshes: Vec<Gd<MeshInstance3D>>,
-    geometry: Gd<ArrayMesh>,
-    capacity: usize,
-    visible: bool,
+/// Grow a strip only when its triangle capacity is exhausted.
+pub fn update_geometry(
+    geometry: &mut Gd<ArrayMesh>,
+    capacity: &mut usize,
+    vertices: &[StripVertex],
+    on_build: impl FnOnce(),
+) {
+    if vertices.is_empty() {
+        return;
+    }
+    let grow = vertices.len() > *capacity;
+    if grow {
+        *capacity = padded_capacity(vertices.len());
+    }
+    let padded = pad_to_capacity(vertices, *capacity);
+    if grow {
+        on_build();
+        upload_geometry(geometry, &padded);
+    } else {
+        let positions = pack_positions(&padded);
+        let attributes = pack_attributes(&padded);
+        geometry.surface_update_vertex_region(0, 0, &PackedByteArray::from(&positions[..]));
+        geometry.surface_update_attribute_region(0, 0, &PackedByteArray::from(&attributes[..]));
+    }
+    let bounds = strip_bounds(vertices);
+    geometry.set_custom_aabb(Aabb::new(
+        vector(bounds.min),
+        vector(bounds.max - bounds.min),
+    ));
 }
 
-impl DynamicStrip {
-    /// Creates one top-level mesh instance per material, all sharing
-    /// `geometry`, hidden until the first non-empty draw.
-    pub fn new(
-        parent: &Gd<Node3D>,
-        geometry: Gd<ArrayMesh>,
-        materials: &[Gd<ShaderMaterial>],
-        name: &str,
-    ) -> Self {
-        let meshes = materials
-            .iter()
-            .map(|material| {
-                let mut mesh = MeshInstance3D::new_alloc();
-                mesh.set_name(name);
-                mesh.set_mesh(&geometry);
-                mesh.set_material_override(material);
-                mesh.set_cast_shadows_setting(ShadowCastingSetting::OFF);
-                parent.clone().add_child(&mesh);
-                mesh.set_as_top_level(true);
-                mesh.set_global_transform(Transform3D::IDENTITY);
-                mesh.set_visible(false);
-                mesh
-            })
-            .collect();
-        Self {
-            meshes,
-            geometry,
-            capacity: 0,
-            visible: false,
-        }
+pub fn upload_geometry(geometry: &mut Gd<ArrayMesh>, vertices: &[StripVertex]) {
+    geometry.clear_surfaces();
+    if vertices.is_empty() {
+        return;
     }
-
-    pub fn geometry(&self) -> &Gd<ArrayMesh> {
-        &self.geometry
-    }
-
-    pub fn set_visible_only(&mut self, visible: bool) {
-        if self.visible != visible {
-            for mesh in &mut self.meshes {
-                mesh.set_visible(visible);
-            }
-            self.visible = visible;
-        }
-    }
-
-    /// Draws `vertices` (hidden when empty) and updates the strip's bounds.
-    pub fn draw(&mut self, vertices: &[StripVertex]) {
-        let has_geometry = !vertices.is_empty();
-        if has_geometry {
-            self.upload(vertices);
-        }
-        self.set_visible_only(has_geometry);
-    }
-
-    fn upload(&mut self, vertices: &[StripVertex]) {
-        if vertices.is_empty() {
-            return;
-        }
-        if vertices.len() > self.capacity {
-            self.capacity = padded_capacity(vertices.len());
-            let padded = pad_to_capacity(vertices, self.capacity);
-            self.upload_padded(&padded);
-        } else {
-            let padded = pad_to_capacity(vertices, self.capacity);
-            let positions = pack_positions(&padded);
-            let attributes = pack_attributes(&padded);
-            self.geometry.surface_update_vertex_region(
-                0,
-                0,
-                &PackedByteArray::from(&positions[..]),
-            );
-            self.geometry.surface_update_attribute_region(
-                0,
-                0,
-                &PackedByteArray::from(&attributes[..]),
-            );
-        }
-        let bounds = strip_bounds(vertices);
-        self.geometry.set_custom_aabb(Aabb::new(
-            vector(bounds.min),
-            vector(bounds.max - bounds.min),
-        ));
-    }
-
-    fn upload_padded(&mut self, vertices: &[StripVertex]) {
-        self.geometry.clear_surfaces();
-        if vertices.is_empty() {
-            return;
-        }
-        let positions: PackedVector3Array = vertices
-            .iter()
-            .map(|vertex| vector(vertex.position))
-            .collect();
-        let uvs: PackedVector2Array = vertices
-            .iter()
-            .map(|vertex| Vector2::from_array(vertex.uv.to_array()))
-            .collect();
-        let colors: PackedColorArray = vertices
-            .iter()
-            .map(|vertex| {
-                Color::from_rgba(
-                    vertex.color.x,
-                    vertex.color.y,
-                    vertex.color.z,
-                    vertex.color.w,
-                )
-            })
-            .collect();
-        let mut arrays = VarArray::new();
-        arrays.resize(ArrayType::MAX.ord() as usize, &Variant::nil());
-        arrays.set(ArrayType::VERTEX.ord() as usize, &positions.to_variant());
-        arrays.set(ArrayType::TEX_UV.ord() as usize, &uvs.to_variant());
-        arrays.set(ArrayType::COLOR.ord() as usize, &colors.to_variant());
-        self.geometry
-            .add_surface_from_arrays_ex(PrimitiveType::TRIANGLES, &arrays)
-            .flags(ArrayFormat::FLAG_USE_DYNAMIC_UPDATE)
-            .done();
-    }
+    let positions: PackedVector3Array = vertices
+        .iter()
+        .map(|vertex| vector(vertex.position))
+        .collect();
+    let uvs: PackedVector2Array = vertices
+        .iter()
+        .map(|vertex| Vector2::from_array(vertex.uv.to_array()))
+        .collect();
+    let colors: PackedColorArray = vertices
+        .iter()
+        .map(|vertex| {
+            Color::from_rgba(
+                vertex.color.x,
+                vertex.color.y,
+                vertex.color.z,
+                vertex.color.w,
+            )
+        })
+        .collect();
+    let mut arrays = VarArray::new();
+    arrays.resize(ArrayType::MAX.ord() as usize, &Variant::nil());
+    arrays.set(ArrayType::VERTEX.ord() as usize, &positions.to_variant());
+    arrays.set(ArrayType::TEX_UV.ord() as usize, &uvs.to_variant());
+    arrays.set(ArrayType::COLOR.ord() as usize, &colors.to_variant());
+    geometry
+        .add_surface_from_arrays_ex(PrimitiveType::TRIANGLES, &arrays)
+        .flags(ArrayFormat::FLAG_USE_DYNAMIC_UPDATE)
+        .done();
 }
 
 /// Tracks a texture's RD handle, refreshed at most once per change signal.
