@@ -16,6 +16,7 @@ pub mod camera;
 pub mod mesh;
 pub mod pose_writer;
 pub mod sky;
+pub mod vfx;
 
 /// Load `path` at runtime via `GLTFDocument` and return the scene root.
 /// Oversized meshes are hidden by `hide_oversized_meshes` once in-tree.

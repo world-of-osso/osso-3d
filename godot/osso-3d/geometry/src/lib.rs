@@ -7,3 +7,4 @@ pub mod render_surface;
 pub mod scene;
 pub mod sky;
 pub mod surface;
+pub mod vfx;
