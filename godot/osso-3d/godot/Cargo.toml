@@ -1,0 +1,12 @@
+[package]
+name = "osso-3d-godot"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+
+[dependencies]
+# Bind to the host extension's Godot 4.7 API; no extension entry point here.
+godot = { version = "0.5.5", features = ["api-4-7"] }
+# Shared mesh indexing and scene bounds.
+osso-3d = { path = "../geometry" }
+glam = "0.33.2"

@@ -1,19 +1,7 @@
-//! Two-bone foot IK for character skeletons and the leg chains it solves.
-//!
-//! Retail stairs are drawn with steps over a collision-only ramp, and carpets are drawn
-//! above the collision floor, so an animated foot can sink into or float over the visible
-//! surface. Movement and the collision capsule stay untouched: this module only computes
-//! how to rotate the upper and lower leg so the foot pivot reaches a target, and how far
-//! the pelvis would have to drop to reach it.
-//!
-//! The rig is found from the model itself: attachment points 47 and 48 are the two feet
-//! (checked against every local playable character M2), their lowest common ancestor is the
-//! pelvis, and the ancestors just under it are the thigh and knee.
+//! Solve two-bone foot poses without changing movement or collision.
 
 use glam::{Quat, Vec3};
 
-/// Attachment lookup ids of the two feet, in model bone space.
-pub const FOOT_ATTACHMENTS: [u32; 2] = [47, 48];
 /// A leg shorter than this, or a chain with fewer bones, is not a leg rig.
 pub const MIN_LEG_BONE: f32 = 0.05;
 /// Pivots must descend by at least this much per joint, so a mis-detected chain is rejected.
@@ -51,7 +39,7 @@ pub struct LegRig {
 /// Finds the two leg chains from the model's bones and attachment points.
 ///
 /// `attachment_bones` holds the bone index each foot attachment is parented to, in the
-/// same order as [`FOOT_ATTACHMENTS`]. A model without both feet, or without a shared
+/// order chosen by the caller. A model without both feet, or without a shared
 /// pelvis above them, has no rig and keeps its authored pose.
 pub fn detect_legs(
     parents: &[i16],
@@ -324,7 +312,7 @@ mod tests {
             7,  // 9 left foot
             8,  // 10 right foot
         ];
-        // Engine axes: y up, x forward, z sideways (WoW y maps to -z).
+        // Engine axes: y up, x forward, z sideways.
         let pivots = vec![
             [0.0, 0.0, 0.0],
             [0.0, 1.22, 0.0],

@@ -1,17 +1,9 @@
-//! Drapery for flat, ground-aligned M2 batches (ground spell effects).
-//!
-//! A ground spell's M2 sits at the collision floor, so a carpet drawn above that floor hides
-//! it. Shadowlands-clients fix this by conforming the flat plan of the effect to the visible
-//! surface. This module subdivides such a batch into a small grid, moves every vertex onto
-//! the highest visible render surface under it (see [`crate::render_surface`]) and leaves the
-//! authored texture coordinates, colours, blend and vertical parts untouched.
-//!
-//! Nothing here is used by movement, the server or the navmesh.
+//! Project flat mesh batches onto visible surfaces, retaining UVs and colors.
 
 use glam::{Affine3A, Vec3};
 use std::collections::BTreeMap;
 
-/// Target world edge length in yards, specified by the surface-following PLAN item.
+/// Target world edge length in yards.
 pub const DEFAULT_GRID_EDGE: f32 = 0.25;
 /// 0.02 yd of world-space lift separates the decal from its receiver while
 /// keeping it close to the surface (less than a tenth of the default grid edge).
@@ -418,13 +410,13 @@ fn emit_grid(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use shared::ground::PLAYER_STEP_UP_HEIGHT;
+    const PLAYER_STEP_UP_HEIGHT: f32 = 1.0;
+    fn min_normal_y() -> f32 {
+        50.0_f32.to_radians().cos()
+    }
 
     fn movement_drape() -> GroundDrape {
-        GroundDrape::new(
-            PLAYER_STEP_UP_HEIGHT,
-            shared::ground::min_walkable_normal_y(),
-        )
+        GroundDrape::new(PLAYER_STEP_UP_HEIGHT, min_normal_y())
     }
 
     fn batch<'a>(
@@ -709,7 +701,7 @@ mod tests {
 
         let (positions, uvs, indices) = ground_quad();
         let mesh = batch(&positions, &uvs, &indices);
-        // Karazhan's render treads are separated by approximately 0.55 yd. Its
+        // The render treads are separated by approximately 0.55 yd. Its
         // collision-only ramp reaches the next lip before the visible tread rises.
         let rise = 0.55;
         let vertices = vec![
@@ -868,7 +860,7 @@ mod tests {
             let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
             let normal = normal.normalize_or_zero();
             assert!(
-                normal.y.abs() >= shared::ground::min_walkable_normal_y(),
+                normal.y.abs() >= min_normal_y(),
                 "kept triangle normal {normal:?}"
             );
         }

@@ -50,7 +50,7 @@ fn method_bind(method: &str, hash: i64) -> sys::GDExtensionMethodBindPtr {
 /// Writes bone pose components to a skeleton that was alive when the writer was made.
 /// The writer borrows the skeleton mutably, so it cannot be freed through this handle
 /// while writing, and the pose setters run no script.
-pub(super) struct PoseWriter<'a> {
+pub struct PoseWriter<'a> {
     object: sys::GDExtensionObjectPtr,
     binds: &'static PoseBinds,
     _skeleton: std::marker::PhantomData<&'a mut Gd<Skeleton3D>>,

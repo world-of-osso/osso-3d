@@ -1,0 +1,9 @@
+[package]
+name = "osso-3d"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+
+[dependencies]
+# Vector and affine math shared with the host.
+glam = "0.33.2"

@@ -1,12 +1,4 @@
-//! Highest visible render surface under a point.
-//!
-//! Collision deliberately matches Retail: `shared-protocol/src/ground/wmo.rs` honours the
-//! MOPY collision flag, so stairs commonly carry an invisible collision-only ramp over
-//! render-only treads, and carpets are render-only geometry above the collision floor.
-//! The client keeps that collision untouched and asks this module for the visible surface
-//! instead, using the geometry it actually draws.
-//!
-//! Movement, the server and the navmesh never read this: it is a client-side visual query.
+//! Highest visible render surface under a point, independent of collision geometry.
 
 use glam::Vec3;
 
