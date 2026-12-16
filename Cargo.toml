@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/geometry", "crates/godot"]
+resolver = "3"
+
+[profile.dev]
+debug = 1
+incremental = false

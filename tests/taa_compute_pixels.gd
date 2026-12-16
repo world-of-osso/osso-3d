@@ -3,7 +3,7 @@ extends SceneTree
 ## HALF colour/depth/motion inputs and both MRT/compute outputs; single sample,
 ## no mipmaps. Current/history extents may differ. Fixed pre-run one HALF ULP
 ## (exponent of reference value) + 2e-5 for every channel; nonfinite always fails.
-## Main runs: Godot --path godot --rendering-method forward_plus
+## Main runs: Godot --path . --rendering-method forward_plus
 ## --rendering-driver vulkan --script res://tests/taa_compute_pixels.gd
 
 const ABS_TOLERANCE := 0.00002

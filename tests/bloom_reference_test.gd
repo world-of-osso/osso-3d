@@ -1,7 +1,7 @@
 extends SceneTree
 ## CPU-only numerical test. No project import, native extension, GPU, or user settings.
 ## Run from checkout:
-## Godot --headless --path godot/tests --script bloom_reference_test.gd
+## Godot --headless --path . --script res://tests/bloom_reference_test.gd
 
 var reference: Script
 var failures := 0

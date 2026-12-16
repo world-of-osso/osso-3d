@@ -1,6 +1,6 @@
 extends SceneTree
 ## Standalone differential harness; main owns Vulkan runs. No native extension.
-## Godot --path godot/tests --script bloom_compute_pixels.gd
+## Godot --path . --script res://tests/bloom_compute_pixels.gd
 ## Production compute downsample/raster upsample vs independent Bevy raster, each
 ## sampling its own identically initialized packed pyramid. Every down/up/final
 ## output and alpha checked. CPU ideal bilinear is not a spatial GPU oracle:

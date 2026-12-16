@@ -3,11 +3,11 @@
 `bloom_compute_pixels.gd` compares production compute against a test-only,
 independently translated legacy raster path, after every downsample, additive
 upsample, and final composite. Main owns all Vulkan runs. No native extension
-is needed: `Godot --path godot/tests --script bloom_compute_pixels.gd`.
+is needed: `Godot --path . --script res://tests/bloom_compute_pixels.gd`.
 
 ## Source pin
 
-Cargo.lock pins `bevy_post_process` 0.19.0 (crate checksum
+The original game-engine lockfile pinned `bevy_post_process` 0.19.0 (crate checksum
 `57379b51aa0f1b2066c956263e1f12686d22cf8939cf9644eebf2ee42d3dd460`).
 `bloom_legacy_raster.glsl` translates that crate's `src/bloom/bloom.wgsl`,
 not the production compute shaders. Upstream Bevy contributors' MIT option

@@ -1,6 +1,6 @@
 extends SceneTree
 ## CPU-only handcomputed fixtures. Main owns execution:
-## Godot --headless --path godot/tests --script taa_reference_test.gd
+## Godot --headless --path . --script res://tests/taa_reference_test.gd
 
 var reference: Script
 var failures := 0

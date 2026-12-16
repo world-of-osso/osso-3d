@@ -6,7 +6,7 @@ extends "res://tests/taa_compute_pixels.gd"
 ## these synthetic cases do not prove native motion/jitter producer semantics.
 ## SRGB compares stored encoded RGB and linear A bytes: <=1 code, fixed pre-run.
 ## HALF retains parent's one reference HALF ULP + 2e-5; nonfinite always fails.
-## Run: Godot --path godot --rendering-method forward_plus --rendering-driver vulkan
+## Run: Godot --path . --rendering-method forward_plus --rendering-driver vulkan
 ## --script res://tests/taa_raster_formats.gd
 
 const HALF := RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
