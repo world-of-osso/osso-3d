@@ -89,7 +89,7 @@ func run_test() -> void:
 		finish()
 		return
 	var directory: String = get_script().resource_path.get_base_dir()
-	var production := directory.path_join("../shaders")
+	var production := directory.path_join("../addons/osso_3d/shaders")
 	if (
 		not compile_compute(production.path_join("bloom_downsample.glsl"), "")
 		or not compile_production_raster(production)

@@ -3,7 +3,7 @@ extends Node
 ## Bloom inserts legacy Hdr permanently for that camera's lifetime; keep that
 ## history-format state even while TAA is disabled or Bloom is later removed.
 
-const TaaEffect = preload("res://rendering/taa_effect.gd")
+const TaaEffect = preload("res://addons/osso_3d/rendering/taa_effect.gd")
 const HDR_META := &"native_taa_legacy_hdr"
 const HALTON := [
 	Vector2(0, 0),

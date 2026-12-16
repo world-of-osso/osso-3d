@@ -133,7 +133,7 @@ func compile_source(source: RDShaderSource, stages: Array[int]) -> RID:
 
 func compile_shaders() -> bool:
 	var directory: String = get_script().resource_path.get_base_dir()
-	var code := FileAccess.get_file_as_string(directory.path_join("../shaders/taa_resolve.glsl"))
+	var code := FileAccess.get_file_as_string(directory.path_join("../addons/osso_3d/shaders/taa_resolve.glsl"))
 	if code.is_empty():
 		push_error("Missing production taa_resolve.glsl")
 		return false

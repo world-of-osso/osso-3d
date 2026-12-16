@@ -77,8 +77,8 @@ func run_test() -> void:
 
 
 func compile_shaders() -> bool:
-	var vertex := FileAccess.get_file_as_string("res://shaders/bloom_fullscreen.glsl")
-	var production := FileAccess.get_file_as_string("res://shaders/taa_resolve.glsl")
+	var vertex := FileAccess.get_file_as_string("res://addons/osso_3d/shaders/bloom_fullscreen.glsl")
+	var production := FileAccess.get_file_as_string("res://addons/osso_3d/shaders/taa_resolve.glsl")
 	var legacy := FileAccess.get_file_as_string("res://tests/taa_legacy_raster.glsl")
 	if vertex.is_empty() or production.is_empty() or legacy.is_empty():
 		push_error("Missing TAA raster/legacy/fullscreen source")

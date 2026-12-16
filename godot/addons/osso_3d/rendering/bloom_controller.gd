@@ -1,6 +1,6 @@
 extends Node
 
-const BloomEffect = preload("res://rendering/bloom_effect.gd")
+const BloomEffect = preload("res://addons/osso_3d/rendering/bloom_effect.gd")
 
 var _effect = BloomEffect.new()
 

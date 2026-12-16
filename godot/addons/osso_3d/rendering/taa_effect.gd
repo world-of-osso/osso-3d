@@ -9,9 +9,9 @@ const TEXTURE_USAGE := (
 	RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT | RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT
 )
 const SHADER_PATHS := [
-	"res://shaders/taa_copy.glsl",
-	"res://shaders/taa_resolve.glsl",
-	"res://shaders/bloom_fullscreen.glsl",
+	"res://addons/osso_3d/shaders/taa_copy.glsl",
+	"res://addons/osso_3d/shaders/taa_resolve.glsl",
+	"res://addons/osso_3d/shaders/bloom_fullscreen.glsl",
 ]
 
 var _mutex := Mutex.new()

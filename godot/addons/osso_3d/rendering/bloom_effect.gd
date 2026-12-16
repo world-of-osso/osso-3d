@@ -18,9 +18,9 @@ const TEXTURE_USAGE := (
 	| RenderingDevice.TEXTURE_USAGE_COLOR_ATTACHMENT_BIT
 )
 const SHADER_PATHS := [
-	"res://shaders/bloom_downsample.glsl",
-	"res://shaders/bloom_upsample.glsl",
-	"res://shaders/bloom_fullscreen.glsl",
+	"res://addons/osso_3d/shaders/bloom_downsample.glsl",
+	"res://addons/osso_3d/shaders/bloom_upsample.glsl",
+	"res://addons/osso_3d/shaders/bloom_fullscreen.glsl",
 ]
 
 var _mutex := Mutex.new()
