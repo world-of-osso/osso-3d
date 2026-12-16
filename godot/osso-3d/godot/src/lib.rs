@@ -12,6 +12,7 @@ use godot::{
 use osso_3d::scene::{Bounds, triangle_vertices};
 use std::path::Path;
 
+pub mod mesh;
 pub mod pose_writer;
 
 /// Load `path` at runtime via `GLTFDocument` and return the scene root.
