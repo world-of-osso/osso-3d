@@ -7,6 +7,7 @@ use osso_3d::sky as sky_cubemap_data;
 pub type SkyStops = [[f32; 3]; sky_cubemap_data::SKY_DOME_POINT_COUNT];
 
 pub fn update_cubemap(cube: &mut Gd<Cubemap>, stops: SkyStops) -> Result<(), String> {
+    crate::rebuild_guard::SKY_CUBEMAP.record(1, || None);
     let pixels = sky_cubemap_data::build_sky_cubemap(&stops);
     let size = sky_cubemap_data::ENV_MAP_SIZE as i32;
     let face_bytes = size as usize * size as usize * 8;
@@ -25,6 +26,7 @@ pub fn update_cubemap(cube: &mut Gd<Cubemap>, stops: SkyStops) -> Result<(), Str
 }
 
 pub fn create_cubemap(stops: SkyStops) -> Result<Gd<Cubemap>, String> {
+    crate::rebuild_guard::SKY_CUBEMAP.record(1, || None);
     let pixels = sky_cubemap_data::build_sky_cubemap(&stops);
     let size = sky_cubemap_data::ENV_MAP_SIZE as i32;
     let face_bytes = size as usize * size as usize * 8;

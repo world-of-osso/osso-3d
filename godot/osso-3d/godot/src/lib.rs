@@ -15,6 +15,7 @@ use std::path::Path;
 pub mod camera;
 pub mod mesh;
 pub mod pose_writer;
+pub mod rebuild_guard;
 pub mod sky;
 pub mod vfx;
 
