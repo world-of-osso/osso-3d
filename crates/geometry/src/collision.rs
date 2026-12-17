@@ -131,13 +131,15 @@ fn append_actor(actor: Actor, out: &mut Vec<Collider>) -> Result<(), String> {
         return Err(format!("body must be static, got {}", actor.body));
     }
     let parent = actor.trs.affine()?;
+    let rigid =
+        (actor.trs.scale == [1.0; 3]).then(|| Quat::from_array(actor.trs.rotation).normalize());
     let mut ids = HashSet::new();
     for (index, shape) in actor.shapes.into_iter().enumerate() {
         if shape.id.is_empty() || !ids.insert(shape.id.clone()) {
             return Err(format!("shapes[{index}].id empty or duplicate"));
         }
-        let collider =
-            bake_shape(&actor.id, parent, shape).map_err(|e| format!("shapes[{index}].{e}"))?;
+        let collider = bake_shape(&actor.id, parent, rigid, shape)
+            .map_err(|e| format!("shapes[{index}].{e}"))?;
         out.push(collider);
     }
     Ok(())
@@ -147,7 +149,12 @@ fn positive(v: Vec3) -> bool {
     v.is_finite() && v.min_element() > 0.0
 }
 
-fn bake_shape(actor: &str, parent: Affine3A, mut shape: Shape) -> Result<Collider, String> {
+fn bake_shape(
+    actor: &str,
+    parent: Affine3A,
+    rigid: Option<Quat>,
+    mut shape: Shape,
+) -> Result<Collider, String> {
     if shape.filter.is_empty() || shape.material_id.is_empty() {
         return Err("filter and material_id must be nonempty".into());
     }
@@ -160,9 +167,18 @@ fn bake_shape(actor: &str, parent: Affine3A, mut shape: Shape) -> Result<Collide
         Geometry::TriangleMesh {
             vertices, indices, ..
         } => {
-            transform_points(linear, vertices)?;
+            let rotation =
+                if let Some(actor_rotation) = rigid.filter(|_| shape.trs.scale == [1.0; 3]) {
+                    if vertices.iter().flatten().any(|v| !v.is_finite()) {
+                        return Err("geometry contains nonfinite point".into());
+                    }
+                    (actor_rotation * Quat::from_array(shape.trs.rotation).normalize()).normalize()
+                } else {
+                    transform_points(linear, vertices)?;
+                    Quat::IDENTITY
+                };
             check_faces(vertices, indices)?;
-            Quat::IDENTITY
+            rotation
         }
         Geometry::ConvexHull { points } => {
             transform_points(linear, points)?;

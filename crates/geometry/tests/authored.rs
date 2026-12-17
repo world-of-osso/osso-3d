@@ -40,6 +40,66 @@ fn authored_shape_trs_round_trip() {
 }
 
 #[test]
+fn authored_rigid_unit_mesh_preserves_sliver() {
+    let mut doc: Value = serde_json::from_slice(FIXTURE).unwrap();
+    let sliver = 2.0_f32.powi(-30);
+    let rotation = [0.5, 0.5, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+    let vertices = [[1.0, 0.0, 0.0], [1.0, sliver, 0.0], [1.0, 0.0, sliver]];
+    doc["actors"] = json!([{
+        "id": "sliver",
+        "body": "static",
+        "trs": {
+            "translation": [2.0, 1.0, 0.0],
+            "rotation": rotation,
+            "scale": [1.0, 1.0, 1.0]
+        },
+        "shapes": [{
+            "id": "face457",
+            "enabled": true,
+            "filter": "solid",
+            "material_id": "stone",
+            "trs": {
+                "translation": [0.25, -0.5, 0.75],
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0]
+            },
+            "geometry": {
+                "kind": "triangle_mesh",
+                "vertices": vertices,
+                "indices": [[0, 1, 2]],
+                "backface_collision": false
+            }
+        }]
+    }]);
+    let scene = validate_collision(doc.to_string().as_bytes(), b"abc").unwrap();
+    let [mesh] = scene.shapes() else {
+        panic!("expected one shape")
+    };
+    let expected_rotation =
+        Quat::from_xyzw(0.5, 0.5, 0.0, std::f32::consts::FRAC_1_SQRT_2).normalize();
+    let expected_translation =
+        Vec3::new(2.0, 1.0, 0.0) + expected_rotation * Vec3::new(0.25, -0.5, 0.75);
+    assert!(mesh.rotation.abs_diff_eq(expected_rotation, 1e-6));
+    assert!(mesh.translation.abs_diff_eq(expected_translation, 1e-6));
+    let Geometry::TriangleMesh {
+        vertices: actual,
+        indices,
+        ..
+    } = &mesh.geometry
+    else {
+        panic!("expected triangle mesh")
+    };
+    assert_eq!(actual.as_slice(), vertices.as_slice());
+    assert_eq!(indices.as_slice(), [[0, 1, 2]].as_slice());
+
+    let mut degenerate = doc.clone();
+    degenerate["actors"][0]["shapes"][0]["geometry"]["vertices"] =
+        json!([[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 2.0, 0.0]]);
+    let error = validate_collision(degenerate.to_string().as_bytes(), b"abc").unwrap_err();
+    assert!(error.contains("degenerate"), "{error}");
+}
+
+#[test]
 fn authored_rejects_invalid_or_unproved_input() {
     assert!(
         validate_collision(FIXTURE, b"other")
